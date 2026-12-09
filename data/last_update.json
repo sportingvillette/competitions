@@ -1,5 +1,5 @@
 {
-  "derniere_maj": "2026-12-08T11:16:40.411663+00:00",
+  "derniere_maj": "2026-12-09T11:41:54.798995+00:00",
   "mode": "complet",
   "equipes_rafraichies": [
     "Entente_Villette_Genas_A_M13_P1",
@@ -38,6 +38,8 @@
   "erreurs": [],
   "equipes_sans_match": [],
   "equipes_rafraichies_sans_nouveau_match": [
+    "Entente_Lyon_Est_Handball_B_M15_P1",
+    "Entente_Lyon_Est_Handball_B_M18_P1",
     "Entente_Est_Lyonnais_A_M18_P1",
     "Entente_Lyon_Est_Handball_M9_P1"
   ],
