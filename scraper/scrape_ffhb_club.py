@@ -46,6 +46,11 @@ SHEET_CSV_URL = (
     "/pub?output=csv"
 )
 
+MAPPING_COLUMNS = [
+    "id", "section", "indice", "categorie", "genre", "phase", "niveau", "poule_num",
+    "poule_url", "equipe_ffhb_proposee", "confiance", "a_verifier", "candidats_poule",
+]
+
 STOPWORDS = {"entente", "handball", "hb", "club", "association", "asc", "as", "sporting"}
 
 def team_keywords(section: str) -> list:
@@ -70,14 +75,49 @@ def match_team_name(section: str, candidates: list):
     best_name, best_score = scored[0]
     return best_name, best_score, scored
 
+def norm_name(name: str) -> str:
+    """Nom d'équipe FFHB pour une comparaison d'égalité : casse et espaces normalisés."""
+    return " ".join(str(name or "").split()).casefold()
+
+# Numéro (ou lettre) d'équipe : "11F2 ENTENTE ..." en tête, sinon en fin de nom ("... 3",
+# "... - 2", "... (3)", "... B"). Le "(U18)" final n'est pas un numéro.
+_TEAM_PREFIX_NUM_RE = re.compile(r"^(11[fm])(\d)\b")
+_TEAM_SUFFIX_NUM_RE = re.compile(r"(?:\s*\((\d{1,2})\)|[\s-]+(\d{1,2}|[b-d]))$")
+
+def split_team_number(name: str):
+    """Retourne (nom sans numéro, numéro ou "")."""
+    n = re.sub(r"\s*\(u\d{2}\)$", "", norm_name(name))
+    m = _TEAM_PREFIX_NUM_RE.match(n)
+    if m:
+        base, number = m.group(1) + n[m.end():], m.group(2)
+    else:
+        m = _TEAM_SUFFIX_NUM_RE.search(n)
+        base, number = (n[:m.start()], m.group(1) or m.group(2)) if m else (n, "")
+    return " ".join(base.replace("-", " ").split()), number
+
+def choose_team_name(section: str, candidates: list, p1_name: str = ""):
+    """Retourne (nom, confiance, a_verifier). Au moindre doute : nom vide et a_verifier=True.
+    Le numéro d'équipe ne se déduit PAS de l'indice (E = 4, F = 3) : seul le nom FFHB de la
+    même équipe en phase 1 (p1_name) permet de départager "X 3" et "X 4"."""
+    best, score, scored = match_team_name(section, candidates)
+    if not best or score < 0.5:
+        return "", score, True
+    base = split_team_number(best)[0]
+    siblings = [c for c in candidates if split_team_number(c)[0] == base]
+    close_others = [c for c, sc in scored if score - sc < 0.1 and c not in siblings]
+    if close_others:
+        return "", score, True
+    number = split_team_number(p1_name)[1] if p1_name else ""
+    if len(siblings) > 1:
+        same = [c for c in siblings if split_team_number(c)[1] == number] if p1_name else []
+        return (same[0], score, False) if len(same) == 1 else ("", score, True)
+    best_number = split_team_number(best)[1]
+    if number and best_number and number != best_number:
+        return "", score, True
+    return best, score, False
+
 def team_row_id(section: str, indice: str, categorie: str, phase: str) -> str:
     return slugify(f"{section}_{indice}_{categorie}_{phase}")
-
-def clean_numeric_str(v) -> str:
-    """clean_text(str(v)) mais retire le '.0' que pandas ajoute aux colonnes numériques
-    contenant des valeurs manquantes (dtype float64), ex. '3.0' -> '3'."""
-    s = clean_text(str(v or ""))
-    return s[:-2] if re.match(r"^\d+\.0$", s) else s
 
 def load_sheet_teams() -> pd.DataFrame:
     df = pd.read_csv(SHEET_CSV_URL, encoding="utf-8")
@@ -92,14 +132,14 @@ def load_sheet_teams() -> pd.DataFrame:
         if not section:
             continue
         indice = clean_text(str(r.get("Indice équipe", "") or "")) if pd.notna(r.get("Indice équipe")) else ""
-        categorie = clean_text(str(r.get("Categorie", "") or ""))
-        genre = clean_text(str(r.get("Genre", "") or ""))
+        categorie = clean_val(r.get("Categorie"))
+        genre = clean_val(r.get("Genre"))
         for phase, lien_col, niveau_col, poule_col in [
             ("P1", "P1.Lien", "P1.Niveau", "P1.Poule"),
             ("P2", "P2.Lien", "P2.Niveau", "P2.Poule"),
         ]:
-            lien = str(r.get(lien_col, "") or "").strip()
-            if not lien or lien.lower() == "nan" or not lien.startswith("http"):
+            lien = clean_val(r.get(lien_col))
+            if not lien.startswith("http"):
                 continue
             rows.append({
                 "id": team_row_id(section, indice, categorie, phase),
@@ -108,8 +148,8 @@ def load_sheet_teams() -> pd.DataFrame:
                 "categorie": categorie,
                 "genre": genre,
                 "phase": phase,
-                "niveau": clean_text(str(r.get(niveau_col, "") or "")),
-                "poule_num": clean_numeric_str(r.get(poule_col, "")),
+                "niveau": clean_text(clean_val(r.get(niveau_col))),
+                "poule_num": clean_val(r.get(poule_col)),
                 "lien": lien,
             })
     return pd.DataFrame(rows)
@@ -130,47 +170,72 @@ def get_poule_candidates(page, base_url: str) -> list:
     )
     return [clean_text(str(v)) for v in classement[club_col].tolist()]
 
-def resolve_new_teams(teams: pd.DataFrame) -> list:
-    """Rapproche (fuzzy matching) chaque ligne de `teams` avec les équipes de sa poule."""
-    if teams.empty:
-        return []
-    results = []
-    candidates_by_poule = {}
+def fetch_candidates(urls) -> dict:
+    """{url de poule: [équipes du classement]} (liste vide si la page n'a pas pu être lue)."""
+    urls = list(dict.fromkeys(urls))
+    if not urls:
+        return {}
+    candidates = {}
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
-        for _, t in teams.iterrows():
-            base_url = normalize_poule_base_url(t["lien"])
-            if base_url not in candidates_by_poule:
-                print(f"Lecture du classement -> {base_url}")
-                candidates_by_poule[base_url] = get_poule_candidates(page, base_url)
-            candidates = candidates_by_poule[base_url]
-
-            best_name, best_score, scored = match_team_name(t["section"], candidates)
-            top2_gap = (scored[0][1] - scored[1][1]) if len(scored) > 1 else 1.0
-            a_verifier = (best_score < 0.5) or (top2_gap < 0.1)
-
-            label = " ".join(x for x in [t["section"], t["indice"], t["categorie"], f"({t['phase']})"] if x)
-            flag = " ⚠ A VERIFIER" if a_verifier else ""
-            print(f"  {label} -> {best_name}  [confiance {best_score:.2f}]{flag}")
-
-            results.append({
-                "id": t["id"],
-                "section": t["section"],
-                "indice": t["indice"],
-                "categorie": t["categorie"],
-                "genre": t.get("genre", ""),
-                "phase": t["phase"],
-                "niveau": t["niveau"],
-                "poule_num": t.get("poule_num", ""),
-                "poule_url": base_url,
-                "equipe_ffhb_proposee": best_name or "",
-                "confiance": round(best_score, 2),
-                "a_verifier": a_verifier,
-                "candidats_poule": " | ".join(candidates),
-            })
+        for url in urls:
+            print(f"Lecture du classement -> {url}")
+            candidates[url] = get_poule_candidates(page, url)
         browser.close()
+    return candidates
+
+def _team_key(t) -> tuple:
+    return (clean_val(t.get("section")), clean_val(t.get("indice")), clean_val(t.get("categorie")))
+
+def _poule_id(url: str) -> str:
+    m = re.search(r"poule-(\d+)", url or "")
+    return m.group(1) if m else ""
+
+def _propose(t, candidates: list, p1_names: dict) -> dict:
+    """Champs de rapprochement d'une ligne ; mémorise le nom retenu en phase 1 dans p1_names."""
+    p1_name = p1_names.get(_team_key(t), "") if t["phase"] != "P1" else ""
+    name, score, a_verifier = choose_team_name(t["section"], candidates, p1_name)
+    if t["phase"] == "P1" and name:
+        p1_names[_team_key(t)] = name
+    label = " ".join(x for x in [t["section"], t["indice"], t["categorie"], f"({t['phase']})"] if x)
+    flag = " ⚠ A VERIFIER" if a_verifier else ""
+    print(f"  {label} -> {name or '(aucun nom sûr)'}  [confiance {score:.2f}]{flag}")
+    return {
+        "equipe_ffhb_proposee": name,
+        "confiance": str(round(score, 2)),
+        "a_verifier": str(a_verifier),
+        "candidats_poule": " | ".join(candidates),
+    }
+
+def resolve_new_teams(teams: pd.DataFrame, candidates_by_poule: dict, p1_names: dict) -> list:
+    """Rapproche chaque ligne de `teams` avec les équipes de sa poule."""
+    results = []
+    for _, t in teams.iterrows():
+        base_url = normalize_poule_base_url(t["lien"])
+        row = {k: t[k] for k in ("id", "section", "indice", "categorie", "genre", "phase", "niveau", "poule_num")}
+        row["poule_url"] = base_url
+        row.update(_propose(t, candidates_by_poule.get(base_url, []), p1_names))
+        results.append(row)
     return results
+
+def drop_duplicate_names(mapping: pd.DataFrame, proposed_ids: set) -> None:
+    """Deux équipes du club ne reçoivent jamais le même nom dans une même poule et une même
+    phase : en cas de collision, les noms proposés pendant ce run sont vidés (les lignes
+    existantes, éventuellement corrigées à la main, restent intactes)."""
+    seen = {}
+    for idx, r in mapping.iterrows():
+        if r["equipe_ffhb_proposee"] and r["poule_url"]:
+            poule = _poule_id(r["poule_url"]) or r["poule_url"]
+            seen.setdefault((poule, r["phase"], norm_name(r["equipe_ffhb_proposee"])), []).append(idx)
+    for (_, _, name), indexes in seen.items():
+        if len(indexes) < 2:
+            continue
+        for idx in indexes:
+            if mapping.at[idx, "id"] in proposed_ids:
+                print(f"  ⚠ {mapping.at[idx, 'id']} : nom « {name} » déjà pris dans la poule, à vérifier.")
+                mapping.at[idx, "equipe_ffhb_proposee"] = ""
+                mapping.at[idx, "a_verifier"] = "True"
 
 def build_mapping(outdir: str):
     """Régénère team_mapping.csv en entier (usage local/manuel — écrase les corrections)."""
@@ -180,38 +245,100 @@ def build_mapping(outdir: str):
         print("Aucune équipe avec lien à traiter.")
         return
 
-    results = resolve_new_teams(teams)
-    mapping_df = pd.DataFrame(results)
+    candidates = fetch_candidates(normalize_poule_base_url(u) for u in teams["lien"])
+    mapping_df = pd.DataFrame(resolve_new_teams(teams, candidates, {}))
+    drop_duplicate_names(mapping_df, set(mapping_df["id"]))
     path = os.path.join(outdir, "team_mapping.csv")
     mapping_df.to_csv(path, index=False, encoding="utf-8-sig")
     print(f"\n✔ Mapping proposé -> {path}")
-    n_verif = int(mapping_df["a_verifier"].sum())
+    n_verif = int((mapping_df["a_verifier"] == "True").sum())
     print(f"{n_verif} ligne(s) à vérifier manuellement (colonne 'a_verifier').")
     print("Corrigez au besoin la colonne 'equipe_ffhb_proposee' avant de lancer l'option 2.")
 
+def apply_sheet_to_mapping(existing: pd.DataFrame, teams: pd.DataFrame, get_candidates):
+    """Reporte la feuille équipes sur le mapping (toutes les colonnes en texte). Retourne
+    (mapping, ids ajoutés, ids modifiés). Sur une ligne existante :
+    - niveau et poule_num suivent la feuille ;
+    - le lien n'est remplacé que si la feuille contient un identifiant poule-NNN différent, et
+      le nom est alors recalculé. Sinon un nom corrigé à la main reste intouché ;
+    - un nom vide est retenté (poule pas encore publiée au premier passage, par exemple)."""
+    mapping = existing.copy()
+    rows_by_id = {r["id"]: idx for idx, r in mapping.iterrows()}
+    changed, proposed = set(), set()
+    to_name = []  # (index, ligne de la feuille, url, changement de poule)
+    for _, t in teams.iterrows():
+        idx = rows_by_id.get(t["id"])
+        if idx is None:
+            continue
+        if t["niveau"] and t["niveau"] != mapping.at[idx, "niveau"]:
+            mapping.at[idx, "niveau"] = t["niveau"]
+            changed.add(t["id"])
+        if t["poule_num"] and t["poule_num"] != clean_val(mapping.at[idx, "poule_num"]):
+            mapping.at[idx, "poule_num"] = t["poule_num"]
+            changed.add(t["id"])
+        sheet_pid = _poule_id(t["lien"])
+        if sheet_pid and sheet_pid != _poule_id(mapping.at[idx, "poule_url"]):
+            to_name.append((idx, t, normalize_poule_base_url(t["lien"]), True))
+        elif not mapping.at[idx, "equipe_ffhb_proposee"] and mapping.at[idx, "poule_url"]:
+            to_name.append((idx, t, mapping.at[idx, "poule_url"], False))
+
+    new_teams = teams[~teams["id"].isin(rows_by_id)]
+    candidates = get_candidates(
+        [url for _, _, url, _ in to_name] + [normalize_poule_base_url(u) for u in new_teams.get("lien", [])]
+    )
+
+    # Noms de phase 1 connus et fiables : servent à départager les numéros d'équipe.
+    p1_names = {
+        _team_key(r): r["equipe_ffhb_proposee"]
+        for _, r in mapping.iterrows()
+        if r["phase"] == "P1" and r["equipe_ffhb_proposee"] and r["a_verifier"] != "True"
+    }
+    for idx, t, url, new_poule in sorted(to_name, key=lambda x: x[1]["phase"]):
+        names = candidates.get(url, [])
+        if not names:
+            print(f"  ⚠ {t['id']} : poule illisible ({url}), ligne inchangée, nouvel essai au prochain run.")
+            continue
+        old_url, old_name = mapping.at[idx, "poule_url"], mapping.at[idx, "equipe_ffhb_proposee"]
+        # Lien sans identifiant remplacé par un lien avec : si le nom y est, c'était la même poule.
+        if new_poule and not _poule_id(old_url) and norm_name(old_name) in map(norm_name, names):
+            mapping.at[idx, "poule_url"] = url
+            changed.add(t["id"])
+            continue
+        fields = _propose(t, names, p1_names)
+        if not new_poule and not fields["equipe_ffhb_proposee"]:
+            continue
+        mapping.at[idx, "poule_url"] = url
+        for col, value in fields.items():
+            mapping.at[idx, col] = value
+        changed.add(t["id"])
+        proposed.add(t["id"])
+
+    new_rows = resolve_new_teams(new_teams, candidates, p1_names)
+    if new_rows:
+        mapping = pd.concat([mapping, pd.DataFrame(new_rows)], ignore_index=True)
+    added = [r["id"] for r in new_rows]
+    drop_duplicate_names(mapping, proposed | set(added))
+    return mapping, added, sorted(changed)
+
 def sync_mapping(mapping_dir: str) -> int:
-    """Ajoute au team_mapping.csv existant les lignes nouvelles du sheet, SANS toucher
-    aux lignes déjà présentes (préserve les corrections manuelles). Retourne le nombre
-    de lignes ajoutées."""
+    """Ajoute au team_mapping.csv les lignes nouvelles de la feuille et reporte sur les lignes
+    existantes les changements de niveau, de numéro de poule et de poule (voir
+    apply_sheet_to_mapping). N'écrit rien si rien ne change. Retourne le nombre de lignes
+    ajoutées ou modifiées."""
     mapping_path = os.path.join(mapping_dir, "team_mapping.csv")
-    existing = pd.read_csv(mapping_path, encoding="utf-8-sig") if os.path.exists(mapping_path) else pd.DataFrame()
-    existing_ids = set(existing["id"]) if not existing.empty and "id" in existing.columns else set()
+    if os.path.exists(mapping_path):
+        existing = pd.read_csv(mapping_path, encoding="utf-8-sig", dtype=str, keep_default_na=False)
+    else:
+        existing = pd.DataFrame(columns=MAPPING_COLUMNS)
 
     teams = load_sheet_teams()
-    new_teams = teams[~teams["id"].isin(existing_ids)]
-    print(f"{len(teams)} entrées équipe x phase dans le sheet, {len(new_teams)} nouvelle(s) à rapprocher.")
-
-    new_rows = resolve_new_teams(new_teams)
-    if new_rows:
-        new_df = pd.DataFrame(new_rows)
-        updated = pd.concat([existing, new_df], ignore_index=True) if not existing.empty else new_df
-    else:
-        updated = existing
-
-    os.makedirs(mapping_dir, exist_ok=True)
-    updated.to_csv(mapping_path, index=False, encoding="utf-8-sig")
-    print(f"✔ team_mapping.csv à jour -> {mapping_path} ({len(new_rows)} ligne(s) ajoutée(s))")
-    return len(new_rows)
+    updated, added, changed = apply_sheet_to_mapping(existing, teams, fetch_candidates)
+    print(f"{len(teams)} entrées équipe x phase dans le sheet.")
+    if added or changed:
+        os.makedirs(mapping_dir, exist_ok=True)
+        updated.to_csv(mapping_path, index=False, encoding="utf-8-sig")
+    print(f"✔ team_mapping.csv : {len(added)} ligne(s) ajoutée(s), {len(changed)} modifiée(s) {changed or ''}")
+    return len(added) + len(changed)
 
 def load_club_salle_cache(outdir: str) -> dict:
     path = os.path.join(outdir, "calendrier_club.csv")
@@ -506,13 +633,13 @@ def collapse_to_tournaments(team_df, t):
     clé de la ligne dans la sheet Matchs stable, voir build_match_payload)."""
     if team_df is None or team_df.empty:
         return team_df
-    team_name = _s(t.get("equipe_ffhb_proposee", "")).casefold()
+    team_name = norm_name(_s(t.get("equipe_ffhb_proposee", "")))
     rows = []
     for journee, group in team_df.groupby("journée", sort=True):
         opponents = []
         for _, r in group.iterrows():
             dom, ext = _s(r.get("domicile", "")), _s(r.get("extérieur", ""))
-            raw_opp = ext if team_name and team_name in dom.casefold() else dom
+            raw_opp = ext if norm_name(dom) == team_name else dom
             # Préfixe de niveau FFHB propre aux plateaux M9 ("M9 Int - US MEYZIEU HANDBALL") : le
             # "M9" initial est retiré avec lui (strip_category_prefix ne gère pas ce cas, son 2e
             # mot doit être en majuscules).
@@ -573,7 +700,7 @@ def build_match_payload(row, t) -> dict:
     domicile = _s(row.get("domicile", ""))
     exterieur = _s(row.get("extérieur", ""))
     us_name = _s(t.get("equipe_ffhb_proposee", ""))
-    us_is_domicile = domicile.upper() == us_name.upper()
+    us_is_domicile = norm_name(domicile) == norm_name(us_name)
 
     our_indice = _s(t.get("indice", ""))
     if us_is_domicile:
@@ -702,10 +829,9 @@ def scrape_one_mapping_row(page, poule_cache: dict, salle_cache: dict, t: dict, 
     team_name = t["equipe_ffhb_proposee"]
     team_calendrier = None
     if calendrier is not None and not calendrier.empty:
-        mask = (
-            calendrier["domicile"].str.contains(team_name, case=False, na=False, regex=False)
-            | calendrier["extérieur"].str.contains(team_name, case=False, na=False, regex=False)
-        )
+        # Égalité et non "contient" : "... HANDBALL" ne doit pas ramasser "... HANDBALL (2)".
+        wanted = norm_name(team_name)
+        mask = (calendrier["domicile"].map(norm_name) == wanted) | (calendrier["extérieur"].map(norm_name) == wanted)
         team_df = calendrier[mask].reset_index(drop=True)
         if not team_df.empty:
             if is_tournoi_team(t):
@@ -817,6 +943,18 @@ def find_teams_without_match(full_mapping: pd.DataFrame, final_calendrier: pd.Da
         if key not in cal_keys:
             missing.append(t["id"])
     return missing
+
+
+def poule_team_names(calendrier, classement) -> list:
+    """Noms d'équipe d'une poule : ceux des matchs, plus ceux du classement."""
+    names = []
+    if calendrier is not None and not calendrier.empty:
+        names += list(calendrier["domicile"]) + list(calendrier["extérieur"])
+    if classement is not None and not classement.empty:
+        col = next((c for c in classement.columns if "club" in str(c).lower() or "équipe" in str(c).lower()), None)
+        if col is not None:
+            names += [clean_text(str(v)) for v in classement[col]]
+    return sorted({n for n in names if n and str(n) != "nan"})
 
 
 def find_unconfirmed_matches_needing_attention(final_calendrier: pd.DataFrame, today: datetime.date, threshold_days: int = 7) -> list:
@@ -944,6 +1082,13 @@ def run_club_scrape_ci(mapping_dir: str, outdir: str, teams_filter: str):
     # main dans team_mapping.csv juste pour le rapprochement domicile/extérieur des matchs
     # saisis manuellement — voir build_weekend_payload.py) : rien à scraper pour elles, sans
     # ce filtre le run nocturne échouerait dessus (URL vide) à chaque passage.
+    # Signalements sur les lignes avec un lien, y compris celles sans nom (jamais scrapées).
+    equipes_sans_nom = [
+        t["id"] for _, t in mapping.iterrows() if t["poule_url"] and not t["equipe_ffhb_proposee"]
+    ]
+    liens_sans_poule = [
+        t["id"] for _, t in mapping.iterrows() if t["poule_url"] and not _poule_id(t["poule_url"])
+    ]
     mapping = mapping[(mapping["equipe_ffhb_proposee"] != "") & (mapping["poule_url"] != "")]
     # Copie AVANT le filtre --teams (qui suit) : sert à la vérification finale "toute équipe
     # avec un lien de poule doit avoir au moins 1 match dans calendrier_club.csv", qui doit
@@ -971,6 +1116,7 @@ def run_club_scrape_ci(mapping_dir: str, outdir: str, teams_filter: str):
     refreshed_ids = []
     refreshed_no_match_ids = []
     erreurs = []
+    noms_introuvables = []
 
     global _RUN_STARTED_AT
     _RUN_STARTED_AT = datetime.datetime.now(datetime.timezone.utc).isoformat()
@@ -1003,6 +1149,12 @@ def run_club_scrape_ci(mapping_dir: str, outdir: str, teams_filter: str):
                 if cls is not None:
                     classement_rows.append(cls)
                 refreshed_ids.append(t["id"])
+                # Nom changé par la FFHB : on montre les équipes actuelles, sans corriger.
+                names = poule_team_names(*poule_cache[t["poule_url"]])
+                if names and norm_name(t["equipe_ffhb_proposee"]) not in map(norm_name, names):
+                    noms_introuvables.append(
+                        {"id": t["id"], "nom_enregistre": t["equipe_ffhb_proposee"], "equipes_de_la_poule": names}
+                    )
             except Exception as e:
                 print(f"  ❌ Erreur sur {t['id']}: {e}")
                 erreurs.append(t["id"])
@@ -1049,7 +1201,17 @@ def run_club_scrape_ci(mapping_dir: str, outdir: str, teams_filter: str):
         "equipes_sans_match": equipes_sans_match,
         "equipes_rafraichies_sans_nouveau_match": refreshed_no_match_ids,
         "matchs_a_verifier": matchs_a_verifier,
+        "noms_introuvables": noms_introuvables,
+        "equipes_sans_nom": equipes_sans_nom,
+        "liens_sans_poule": liens_sans_poule,
     }
+    for t in noms_introuvables:
+        print(f"\n⚠ {t['id']} : « {t['nom_enregistre']} » absent de la poule. Équipes actuelles : "
+              + " | ".join(t["equipes_de_la_poule"]))
+    if equipes_sans_nom:
+        print(f"\n⚠ Lien de poule mais aucun nom d'équipe (non scrapées) : {', '.join(equipes_sans_nom)}")
+    if liens_sans_poule:
+        print(f"\n⚠ Lien sans numéro de poule (la FFHB affiche la poule en cours) : {', '.join(liens_sans_poule)}")
     with open(os.path.join(outdir, "last_update.json"), "w", encoding="utf-8") as f:
         json.dump(status, f, ensure_ascii=False, indent=2)
     print(

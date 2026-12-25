@@ -330,8 +330,9 @@ lit déjà le Google Sheet. Écrit aussi directement dans la sheet "Matchs"
   `section/indice/categorie/phase` en tête. Lues par `index.html`.
 - `data/last_update.json` — `{ derniere_maj, mode, equipes_rafraichies,
   erreurs, equipes_sans_match, equipes_rafraichies_sans_nouveau_match,
-  matchs_a_verifier }`, affiché dans l'UI. Les 3 derniers champs sont les
-  sécurités anti-mapping-cassé, voir section "club porteur" ci-dessous.
+  matchs_a_verifier, noms_introuvables, equipes_sans_nom, liens_sans_poule }`.
+  Ces champs sont les sécurités anti-mapping-cassé, voir section "club
+  porteur" ci-dessous.
 - `.github/workflows/scrape-ffhb.yml` — cron (voir "Cron et fuseau horaire"
   ci-dessous) + `workflow_dispatch` (input `teams`, IDs séparés par
   virgules, vide = tout).
@@ -368,19 +369,42 @@ HANDBALL`, `AS LYON CALUIRE`) plutôt que le nom de l'entente sur
 ffhandball.fr — le rapprochement automatique (fuzzy matching sur mots-clés)
 échoue ou se trompe silencieusement sur ces cas, surtout en tout début de
 saison. C'est pour ça que `team_mapping.csv` **n'est jamais régénéré en
-entier automatiquement** : `sync-mapping` n'ajoute que les lignes vraiment
-nouvelles (nouvelle équipe/phase apparue dans le sheet) et ne touche jamais
-aux lignes déjà présentes, même si leur score de confiance était bas. Une
-correction manuelle dans ce fichier (commit direct) est donc définitive tant
-qu'elle n'est pas explicitement changée à la main.
+entier automatiquement**. `sync-mapping` (chaque run) :
+- ajoute les lignes nouvelles (équipe/phase apparue dans la feuille) ;
+- sur une ligne existante, reporte `niveau` et `poule_num` de la feuille
+  (**la feuille fait foi** : une correction de ces 2 colonnes dans le CSV doit
+  aussi être faite dans la feuille) ;
+- ne remplace le lien que si la feuille contient un identifiant `poule-NNN`
+  **différent**, et recalcule alors le nom. Un lien sans identifiant, ou avec
+  le même, n'écrase rien. **Une correction de poule faite seulement dans le
+  CSV est annulée si la feuille contient un autre identifiant** ;
+- retente les lignes au nom vide ;
+- ne touche pas à un nom corrigé à la main tant que la poule ne change pas.
+
+**Numéro d'équipe** (`choose_team_name`) : l'indice ne donne pas le numéro FFHB
+(M15G E = « VILLETTE 4 », F = « VILLETTE 3 »). Entre « X 3 » et « X 4 », on
+reprend le numéro du nom de la même équipe en phase 1. Au moindre doute (ou si
+2 équipes du club auraient le même nom dans une même poule et phase) : nom
+vide et `a_verifier=True`, à compléter à la main (`equipes_sans_nom`).
+
+Le filtre des matchs compare les noms par **égalité** (casse et espaces
+normalisés), pas par « contient » : « ... HANDBALL » ne ramasse plus
+« ... HANDBALL (2) ».
 
 Piège aggravant : la FFHB peut aussi **changer** ce nom d'affichage en cours
 de saison (constaté 4 fois : M18G B, M18G D, M15G Rés., Seniors F A — tantôt
 un changement de ponctuation type `- RESERVE` → `(RESERVE)`, tantôt le
 passage du club porteur au nom résolu de l'entente) — le mapping qui
 fonctionnait au début casse alors silencieusement, sans qu'aucune erreur ne
-remonte. 3 sécurités dans `scrape_ffhb_club.py`, toutes reflétées dans
-`data/last_update.json` et affichées dans l'UI (voir ci-dessus) :
+remonte. Sécurités dans `scrape_ffhb_club.py`, reflétées dans
+`data/last_update.json` :
+- `noms_introuvables` : le nom enregistré n'est plus dans la poule ; la liste
+  des équipes actuelles est jointe (jamais de correction automatique) ;
+- `equipes_sans_nom` : lien de poule mais nom vide, donc non scrapée ;
+- `liens_sans_poule` : lien sans `poule-NNN`, la FFHB affiche alors la poule
+  en cours (donc celle de phase 2) : ajouter l'identifiant.
+
+Les 3 suivantes sont aussi affichées dans l'UI :
 
 1. **`find_teams_without_match`** : toute équipe avec un `poule_url` doit
    avoir au moins 1 ligne dans `calendrier_club.csv` (`equipes_sans_match`)
