@@ -137,6 +137,10 @@ jobs:
               ("Équipes avec un lien FFHB mais 0 match jamais récupéré", status.get("equipes_sans_match") or []),
               ("Équipes rafraîchies ce run mais 0 match frais (mapping probablement cassé)", status.get("equipes_rafraichies_sans_nouveau_match") or []),
               ("Matchs non confirmés à moins de 7 jours (ou déjà passés)", status.get("matchs_a_verifier") or []),
+              ("Nom enregistré absent de la poule (équipes actuelles à droite)",
+               [f"{t['id']} : {t['nom_enregistre']} -> {' | '.join(t['equipes_de_la_poule'])}"
+                for t in status.get("noms_introuvables") or []]),
+              ("Lien de poule mais aucun nom d'équipe", status.get("equipes_sans_nom") or []),
           ]
           problems = [(title, items) for title, items in sections if items]
 
