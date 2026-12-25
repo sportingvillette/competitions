@@ -1,0 +1,37 @@
+# Test temporaire du lot 3 : la FFHB répond-elle à une lecture sans navigateur depuis GitHub ?
+# Lecture seule : aucun secret, aucun commit. À supprimer avant la fusion.
+name: Test lecture JSON FFHB
+
+on:
+  push:
+    branches: [perf/scraper-json]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r scraper/requirements.txt
+      - name: Lire une poule et un match
+        env:
+          PYTHONPATH: scraper
+        run: |
+          python - <<'PY'
+          import ffhb_json as f
+          url = ("https://www.ffhandball.fr/competitions/saison-2026-2027-22/"
+                 "national/u18-masculins-2026-2027-32522/poule-190991/")
+          try:
+              calendrier, classement, n = f.scrape_poule(url)
+              salle = f.parse_salle(f.get_page(calendrier.iloc[0]["lien"]))
+              assert len(calendrier) and classement is not None and salle["gymnase"]
+          except Exception as e:
+              print(f"::error::Lecture refusée ou illisible : {type(e).__name__} {e}")
+              raise
+          print(f"::notice::OK : {n} journées, {len(calendrier)} matchs, {len(classement)} équipes, salle lue")
+          PY
