@@ -42,6 +42,7 @@ def _download(url: str) -> str:
         except urllib.error.HTTPError as e:
             # Refus ou page absente : insister ne sert à rien (et on ne contourne pas un refus).
             if e.code in (401, 403, 404, 410) or attempt == len(RETRY_DELAYS):
+                print(f"  ⚠ HTTP {e.code} : {url}")
                 raise
         except (urllib.error.URLError, TimeoutError, ConnectionError):
             if attempt == len(RETRY_DELAYS):

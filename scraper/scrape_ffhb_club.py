@@ -21,6 +21,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.request
 from difflib import SequenceMatcher
 
@@ -73,6 +74,8 @@ def ouvrir_page(mode: str):
         finally:
             browser.close()
 
+
+RETRY_TEAM_PAUSE = 30  # secondes avant de retenter une équipe en échec
 
 STOPWORDS = {"entente", "handball", "hb", "club", "association", "asc", "as", "sporting"}
 
@@ -1154,7 +1157,13 @@ def run_club_scrape_ci(mapping_dir: str, outdir: str, teams_filter: str, mode: s
     post_progress(0, team_total, "", done=False)
 
     with ouvrir_page(mode) as page:
-        for team_index, (_, t) in enumerate(mapping.iterrows(), start=1):
+        # File d'attente : en mode json, une équipe en échec est retentée une fois, après les
+        # autres (la FFHB répond parfois « 405 » sur une page pendant un moment).
+        queue = [(i, t, False) for i, (_, t) in enumerate(mapping.iterrows(), start=1)]
+        while queue:
+            team_index, t, second_try = queue.pop(0)
+            if second_try:
+                time.sleep(RETRY_TEAM_PAUSE)
             label = " ".join(str(x) for x in [t["section"], t["indice"], t["categorie"]] if str(x) and str(x) != "nan")
 
             def on_journee(j, num_journees, _idx=team_index, _label=label):
@@ -1185,7 +1194,11 @@ def run_club_scrape_ci(mapping_dir: str, outdir: str, teams_filter: str, mode: s
                     )
             except Exception as e:
                 print(f"  ❌ Erreur sur {t['id']}: {e}")
-                erreurs.append(t["id"])
+                if mode == "json" and not second_try:
+                    print("     -> nouvelle tentative en fin de run.")
+                    queue.append((team_index, t, True))
+                else:
+                    erreurs.append(t["id"])
 
     new_calendrier = pd.concat(calendrier_rows, ignore_index=True) if calendrier_rows else pd.DataFrame()
     new_classements = pd.concat(classement_rows, ignore_index=True) if classement_rows else pd.DataFrame()
