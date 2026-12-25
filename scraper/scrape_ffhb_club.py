@@ -43,6 +43,8 @@ from scrape_ffhb import (
     strip_category_prefix,
     title_case_fr,
     save_if,
+    format_score,
+    PENALITE,
 )
 
 SHEET_CSV_URL = (
@@ -743,11 +745,16 @@ def build_match_payload(row, t) -> dict:
     eq1score = eq2score = winlose = ""
     if " - " in score:
         s_dom, s_ext = [s.strip() for s in score.split(" - ", 1)]
-        if s_dom.isdigit() and s_ext.isdigit():
+        if format_score(s_dom, s_ext):
             eq1score, eq2score = s_dom, s_ext
-            us_score = int(s_dom) if us_is_domicile else int(s_ext)
-            other_score = int(s_ext) if us_is_domicile else int(s_dom)
-            winlose = "Victoire" if us_score > other_score else ("Défaite" if us_score < other_score else "Match Nul")
+            us_score, other_score = (s_dom, s_ext) if us_is_domicile else (s_ext, s_dom)
+            if us_score == PENALITE:
+                winlose = "Défaite"
+            elif other_score == PENALITE:
+                winlose = "Victoire"
+            else:
+                diff = int(us_score) - int(other_score)
+                winlose = "Victoire" if diff > 0 else ("Défaite" if diff < 0 else "Match Nul")
 
     return {
         "code": ffhb_id,

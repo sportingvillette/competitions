@@ -19,7 +19,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import pandas as pd
 from bs4 import BeautifulSoup, SoupStrainer
 
-from scrape_ffhb import clean_text, strip_postal_code, title_case_fr
+from scrape_ffhb import clean_text, format_score, strip_postal_code, title_case_fr
 
 USER_AGENT = "sv-scraper-ffhb/1.0"
 MAX_PARALLEL = 4          # requêtes simultanées au maximum, pour rester raisonnable avec le site
@@ -112,7 +112,6 @@ def match_rows(data: dict, base_url: str, journee: int, plage: str) -> list:
     for m in data.get("rencontres") or []:
         score_dom = clean_text(str(m.get("equipe1Score") or ""))
         score_ext = clean_text(str(m.get("equipe2Score") or ""))
-        joue = score_dom.isdigit() and score_ext.isdigit()
         date = m.get("date")
         rows.append({
             "journée": journee,
@@ -120,7 +119,7 @@ def match_rows(data: dict, base_url: str, journee: int, plage: str) -> list:
             "date_confirmee": bool(date),
             "domicile": clean_text(m.get("equipe1Libelle")),
             "extérieur": clean_text(m.get("equipe2Libelle")),
-            "score": f"{score_dom} - {score_ext}" if joue else "",
+            "score": format_score(score_dom, score_ext),
             "lien": f"{base_url}rencontre-{m['ext_rencontreId']}/",
         })
     return rows

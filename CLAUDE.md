@@ -316,6 +316,10 @@ lit déjà le Google Sheet. Écrit aussi directement dans la sheet "Matchs"
 - `navigateur` : ancien mode Playwright, gardé le temps de la bascule
   (`--mode navigateur`, ou choix `mode` du workflow manuel).
 
+Un score « PE » (ex. « 20 - PE ») signifie que ce côté a perdu par pénalité :
+il est conservé tel quel (CSV, colonnes Eq1Score/Eq2Score) et `WinLose` en
+tient compte. Tout code qui lit un score doit accepter cette valeur.
+
 Les pages de match contiennent des noms de joueurs et d'arbitres : ne jamais
 les enregistrer (dépôt public).
 
