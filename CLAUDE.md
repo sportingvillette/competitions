@@ -306,6 +306,19 @@ statiques que `index.html` lit en `fetch()` same-origin, exactement comme il
 lit déjà le Google Sheet. Écrit aussi directement dans la sheet "Matchs"
 (voir section dédiée plus bas).
 
+### Deux modes de lecture (`--mode`, depuis le 25/12/2026)
+
+- `json` (défaut) : `scraper/ffhb_json.py` lit les données JSON présentes dans
+  le HTML (balises `smartfire-component`), sans navigateur, 4 requêtes en
+  parallèle au maximum. Une page de match n'est ouverte que si la date est
+  confirmée et le gymnase inconnu, ou si le match se joue dans les 14 jours.
+  Une page de poule illisible met l'équipe en `erreurs` et garde ses données.
+- `navigateur` : ancien mode Playwright, gardé le temps de la bascule
+  (`--mode navigateur`, ou choix `mode` du workflow manuel).
+
+Les pages de match contiennent des noms de joueurs et d'arbitres : ne jamais
+les enregistrer (dépôt public).
+
 ### Fichiers
 
 - `scraper/scrape_ffhb.py` — briques de scraping réutilisables (Playwright +

@@ -26,6 +26,12 @@ on:
         description: "IDs équipes à rafraîchir, séparés par des virgules (vide = toutes)"
         required: false
         default: ""
+      mode:
+        description: "json (rapide) ou navigateur (ancien mode)"
+        required: false
+        type: choice
+        options: [json, navigateur]
+        default: json
 
 permissions:
   contents: write
@@ -53,7 +59,7 @@ jobs:
           playwright install --with-deps chromium
 
       - name: Mettre à jour le mapping équipes (nouvelles équipes uniquement)
-        run: python scraper/scrape_ffhb_club.py sync-mapping --mapping-dir scraper
+        run: python scraper/scrape_ffhb_club.py sync-mapping --mapping-dir scraper --mode "${{ github.event.inputs.mode || 'json' }}"
 
       - name: Scraper calendrier/classement
         env:
@@ -66,7 +72,8 @@ jobs:
           python scraper/scrape_ffhb_club.py scrape \
             --mapping-dir scraper \
             --outdir data \
-            --teams "${{ github.event.inputs.teams }}"
+            --teams "${{ github.event.inputs.teams }}" \
+            --mode "${{ github.event.inputs.mode || 'json' }}"
 
       - name: Synchroniser les matchs amicaux saisis à la main dans la sheet Matchs
         # Un match amical (journée="Amical") n'est jamais scrapé depuis FFHB — sans cette

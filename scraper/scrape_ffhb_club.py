@@ -14,17 +14,22 @@
 # etre preservee. sync-mapping n'ajoute que les lignes nouvelles (nouvelles equipes/phases
 # apparues dans le sheet), sans toucher aux lignes existantes.
 import argparse
+import contextlib
 import datetime
+import functools
 import json
 import os
 import re
 import sys
+import time
 import urllib.request
 from difflib import SequenceMatcher
 
 import pandas as pd
 from bs4 import BeautifulSoup
 from playwright.sync_api import sync_playwright
+
+import ffhb_json
 
 from scrape_ffhb import (
     clean_text,
@@ -50,6 +55,27 @@ MAPPING_COLUMNS = [
     "id", "section", "indice", "categorie", "genre", "phase", "niveau", "poule_num",
     "poule_url", "equipe_ffhb_proposee", "confiance", "a_verifier", "candidats_poule",
 ]
+
+# "json" (défaut) : lit les données des pages sans navigateur (ffhb_json.py).
+# "navigateur" : ancien mode Playwright, gardé le temps de la bascule (--mode navigateur).
+MODES = ("json", "navigateur")
+
+
+@contextlib.contextmanager
+def ouvrir_page(mode: str):
+    """Page Playwright en mode navigateur, None en mode json."""
+    if mode == "json":
+        yield None
+        return
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            yield browser.new_page()
+        finally:
+            browser.close()
+
+
+RETRY_TEAM_PAUSE = 30  # secondes avant de retenter une équipe en échec
 
 STOPWORDS = {"entente", "handball", "hb", "club", "association", "asc", "as", "sporting"}
 
@@ -170,19 +196,16 @@ def get_poule_candidates(page, base_url: str) -> list:
     )
     return [clean_text(str(v)) for v in classement[club_col].tolist()]
 
-def fetch_candidates(urls) -> dict:
+def fetch_candidates(urls, mode: str = "json") -> dict:
     """{url de poule: [équipes du classement]} (liste vide si la page n'a pas pu être lue)."""
     urls = list(dict.fromkeys(urls))
     if not urls:
         return {}
     candidates = {}
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        page = browser.new_page()
+    with ouvrir_page(mode) as page:
         for url in urls:
             print(f"Lecture du classement -> {url}")
-            candidates[url] = get_poule_candidates(page, url)
-        browser.close()
+            candidates[url] = ffhb_json.poule_teams(url) if page is None else get_poule_candidates(page, url)
     return candidates
 
 def _team_key(t) -> tuple:
@@ -320,7 +343,7 @@ def apply_sheet_to_mapping(existing: pd.DataFrame, teams: pd.DataFrame, get_cand
     drop_duplicate_names(mapping, proposed | set(added))
     return mapping, added, sorted(changed)
 
-def sync_mapping(mapping_dir: str) -> int:
+def sync_mapping(mapping_dir: str, mode: str = "json") -> int:
     """Ajoute au team_mapping.csv les lignes nouvelles de la feuille et reporte sur les lignes
     existantes les changements de niveau, de numéro de poule et de poule (voir
     apply_sheet_to_mapping). N'écrit rien si rien ne change. Retourne le nombre de lignes
@@ -332,7 +355,9 @@ def sync_mapping(mapping_dir: str) -> int:
         existing = pd.DataFrame(columns=MAPPING_COLUMNS)
 
     teams = load_sheet_teams()
-    updated, added, changed = apply_sheet_to_mapping(existing, teams, fetch_candidates)
+    updated, added, changed = apply_sheet_to_mapping(
+        existing, teams, functools.partial(fetch_candidates, mode=mode)
+    )
     print(f"{len(teams)} entrées équipe x phase dans le sheet.")
     if added or changed:
         os.makedirs(mapping_dir, exist_ok=True)
@@ -340,7 +365,9 @@ def sync_mapping(mapping_dir: str) -> int:
     print(f"✔ team_mapping.csv : {len(added)} ligne(s) ajoutée(s), {len(changed)} modifiée(s) {changed or ''}")
     return len(added) + len(changed)
 
-def load_club_salle_cache(outdir: str) -> dict:
+def load_club_salle_cache(outdir: str, played_only: bool = True) -> dict:
+    """Salles connues par lien de match. played_only (mode navigateur) : matchs avec score
+    seulement ; le mode json reprend toutes les salles connues."""
     path = os.path.join(outdir, "calendrier_club.csv")
     if not os.path.exists(path):
         return {}
@@ -351,20 +378,20 @@ def load_club_salle_cache(outdir: str) -> dict:
     cache = {}
     for _, row in prev.iterrows():
         score = str(row.get("score", "") or "").strip()
-        gymnase = str(row.get("gymnase", "") or "").strip()
-        lien = str(row.get("lien", "") or "").strip()
-        if lien and score and gymnase:
+        gymnase = clean_val(row.get("gymnase"))  # NaN -> "", jamais "nan"
+        lien = clean_val(row.get("lien"))
+        if lien and gymnase and (score or not played_only):
             # Réapplique la mise en forme (casse de titre + retrait code postal) sur les
             # valeurs relues du cache : les rattrape automatiquement au run suivant si elles
             # avaient été scrapées avant l'ajout/la correction de ce nettoyage, sans script de
             # migration à part (même mécanisme qui a permis de corriger tout l'historique quand
             # sentence_case -> title_case_fr, 2026-09-27).
             gymnase = title_case_fr(gymnase)
-            ville = title_case_fr(strip_postal_code(str(row.get("ville", "") or "")))
+            ville = title_case_fr(strip_postal_code(clean_val(row.get("ville"))))
             cache[lien] = {
                 "gymnase": gymnase,
                 "ville": ville,
-                "adresse_complete": str(row.get("adresse_complete", "") or ""),
+                "adresse_complete": clean_val(row.get("adresse_complete")),
             }
     return cache
 
@@ -822,7 +849,10 @@ def scrape_one_mapping_row(page, poule_cache: dict, salle_cache: dict, t: dict, 
     print(f"\n=== {label} -> {t['equipe_ffhb_proposee']} ===\n{base_url}")
 
     if base_url not in poule_cache:
-        calendrier, classement, _ = scrape_poule_journees(page, base_url, on_journee=on_journee)
+        if page is None:
+            calendrier, classement, _ = ffhb_json.scrape_poule(base_url, on_journee=on_journee)
+        else:
+            calendrier, classement, _ = scrape_poule_journees(page, base_url, on_journee=on_journee)
         poule_cache[base_url] = (calendrier, classement)
     calendrier, classement = poule_cache[base_url]
 
@@ -838,7 +868,10 @@ def scrape_one_mapping_row(page, poule_cache: dict, salle_cache: dict, t: dict, 
                 # M7/M9 : une ligne par tournoi AVANT enrich_salle, qui visite la page détail de
                 # chaque ligne (1 seule visite par tournoi au lieu d'une par match du plateau).
                 team_df = collapse_to_tournaments(team_df, t)
-            team_df = enrich_salle(page, team_df, salle_cache, on_match=on_match)
+            if page is None:
+                team_df = ffhb_json.enrich_salle(team_df, salle_cache, on_match=on_match)
+            else:
+                team_df = enrich_salle(page, team_df, salle_cache, on_match=on_match)
             team_df.insert(0, "phase", t["phase"])
             team_df.insert(0, "categorie", t["categorie"])
             team_df.insert(0, "indice", t["indice"])
@@ -1066,7 +1099,7 @@ def run_resync_sheet(mapping_dir: str, outdir: str, teams_filter: str):
         total_ok += n_ok
     print(f"Total : {total_ok} match(s) resynchronisé(s) vers la sheet Matchs.")
 
-def run_club_scrape_ci(mapping_dir: str, outdir: str, teams_filter: str):
+def run_club_scrape_ci(mapping_dir: str, outdir: str, teams_filter: str, mode: str = "json"):
     """Scrape non interactif pour CI. Ne remplace que les équipes concernées dans les
     fichiers de sortie (les autres équipes gardent leurs données du run précédent) et
     écrit data/last_update.json avec le statut du run."""
@@ -1109,7 +1142,7 @@ def run_club_scrape_ci(mapping_dir: str, outdir: str, teams_filter: str):
     prev_calendrier = pd.read_csv(calendrier_path, encoding="utf-8-sig") if os.path.exists(calendrier_path) else pd.DataFrame()
     prev_classements = pd.read_csv(classements_path, encoding="utf-8-sig") if os.path.exists(classements_path) else pd.DataFrame()
 
-    salle_cache = load_club_salle_cache(outdir)
+    salle_cache = load_club_salle_cache(outdir, played_only=(mode != "json"))
     poule_cache = {}
     calendrier_rows = []
     classement_rows = []
@@ -1123,10 +1156,14 @@ def run_club_scrape_ci(mapping_dir: str, outdir: str, teams_filter: str):
     team_total = len(mapping)
     post_progress(0, team_total, "", done=False)
 
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        page = browser.new_page()
-        for team_index, (_, t) in enumerate(mapping.iterrows(), start=1):
+    with ouvrir_page(mode) as page:
+        # File d'attente : en mode json, une équipe en échec est retentée une fois, après les
+        # autres (la FFHB répond parfois « 405 » sur une page pendant un moment).
+        queue = [(i, t, False) for i, (_, t) in enumerate(mapping.iterrows(), start=1)]
+        while queue:
+            team_index, t, second_try = queue.pop(0)
+            if second_try:
+                time.sleep(RETRY_TEAM_PAUSE)
             label = " ".join(str(x) for x in [t["section"], t["indice"], t["categorie"]] if str(x) and str(x) != "nan")
 
             def on_journee(j, num_journees, _idx=team_index, _label=label):
@@ -1157,8 +1194,11 @@ def run_club_scrape_ci(mapping_dir: str, outdir: str, teams_filter: str):
                     )
             except Exception as e:
                 print(f"  ❌ Erreur sur {t['id']}: {e}")
-                erreurs.append(t["id"])
-        browser.close()
+                if mode == "json" and not second_try:
+                    print("     -> nouvelle tentative en fin de run.")
+                    queue.append((team_index, t, True))
+                else:
+                    erreurs.append(t["id"])
 
     new_calendrier = pd.concat(calendrier_rows, ignore_index=True) if calendrier_rows else pd.DataFrame()
     new_classements = pd.concat(classement_rows, ignore_index=True) if classement_rows else pd.DataFrame()
@@ -1240,11 +1280,13 @@ def main():
 
         p_sync = sub.add_parser("sync-mapping", help="Ajoute les nouvelles équipes du sheet à team_mapping.csv")
         p_sync.add_argument("--mapping-dir", default="scraper")
+        p_sync.add_argument("--mode", choices=MODES, default="json")
 
         p_scrape = sub.add_parser("scrape", help="Scrape le calendrier/classement des équipes du mapping")
         p_scrape.add_argument("--mapping-dir", default="scraper")
         p_scrape.add_argument("--outdir", default="data")
         p_scrape.add_argument("--teams", default="", help="IDs séparés par des virgules (vide = toutes)")
+        p_scrape.add_argument("--mode", choices=MODES, default="json")
 
         p_resync = sub.add_parser("resync-sheet", help="Renvoie les matchs déjà scrapés vers la sheet Matchs (upsert, sans re-scraper FFHB) — pour corriger rétroactivement des lignes déjà écrites")
         p_resync.add_argument("--mapping-dir", default="scraper")
@@ -1257,9 +1299,9 @@ def main():
 
         args = parser.parse_args()
         if args.command == "sync-mapping":
-            sync_mapping(args.mapping_dir)
+            sync_mapping(args.mapping_dir, args.mode)
         elif args.command == "scrape":
-            run_club_scrape_ci(args.mapping_dir, args.outdir, args.teams)
+            run_club_scrape_ci(args.mapping_dir, args.outdir, args.teams, args.mode)
         elif args.command == "resync-sheet":
             run_resync_sheet(args.mapping_dir, args.outdir, args.teams)
         elif args.command == "sync-amicaux":
