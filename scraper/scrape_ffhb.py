@@ -148,6 +148,16 @@ def parse_table_by_heading(soup: BeautifulSoup, heading_keywords: List[str]) -> 
                     return df
     return None
 
+# "PE" à la place d'un score : match perdu par pénalité (ex. "20 - PE").
+PENALITE = "PE"
+
+def format_score(score_dom: str, score_ext: str) -> str:
+    """"28 - 20", "20 - PE"... ou "" tant que le match n'a pas de résultat."""
+    a, b = score_dom.upper(), score_ext.upper()
+    if all(x.isdigit() or x == PENALITE for x in (a, b)):
+        return f"{a} - {b}"
+    return ""
+
 def extract_matches(soup: BeautifulSoup, journee_num: int) -> pd.DataFrame:
     # Date/plage affichée en tête de journée (utilisée en repli quand un match n'a pas encore de date fixée)
     header_date = ""
@@ -173,8 +183,7 @@ def extract_matches(soup: BeautifulSoup, journee_num: int) -> pd.DataFrame:
         exterieur = clean_text(team_names[1].get_text(" ")) if len(team_names) > 1 else ""
         score_dom = clean_text(scores[0].get_text(" ")) if len(scores) > 0 else ""
         score_ext = clean_text(scores[1].get_text(" ")) if len(scores) > 1 else ""
-        joue = score_dom.isdigit() and score_ext.isdigit()
-        score = f"{score_dom} - {score_ext}" if joue else ""
+        score = format_score(score_dom, score_ext)
         date_connue = bool(own_date)
         href = card.get("href", "")
         lien = f"https://www.ffhandball.fr{href}" if href.startswith("/") else href

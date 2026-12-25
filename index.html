@@ -1490,9 +1490,12 @@ function renderWeekendResultsTable(rows, mappingRows, classementsRows, historyTe
     if (domMatch && !extMatch) usIsDomicile = true;
     else if (extMatch && !domMatch) usIsDomicile = false;
     else return '';
-    const m = String(r['score'] || '').match(/^(\d+)\s*-\s*(\d+)\s*$/);
+    // "PE" = match perdu par pénalité (ex. "20 - PE") : compté comme -1, donc toujours perdant.
+    const m = String(r['score'] || '').match(/^(\d+|PE)\s*-\s*(\d+|PE)\s*$/);
     if (!m) return '';
-    const scoreDom = parseInt(m[1], 10), scoreExt = parseInt(m[2], 10);
+    const points = v => v === 'PE' ? -1 : parseInt(v, 10);
+    const scoreDom = points(m[1]), scoreExt = points(m[2]);
+    if (m[1] === 'PE' && m[2] === 'PE') return ' <span style="color:#c0392b"><b>(D)</b></span>';
     const ourScore = usIsDomicile ? scoreDom : scoreExt;
     const theirScore = usIsDomicile ? scoreExt : scoreDom;
     if (ourScore === theirScore) return ' <span style="color:#777"><b>(N)</b></span>';
