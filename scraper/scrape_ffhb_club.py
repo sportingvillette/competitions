@@ -375,8 +375,8 @@ def load_club_salle_cache(outdir: str, played_only: bool = True) -> dict:
     cache = {}
     for _, row in prev.iterrows():
         score = str(row.get("score", "") or "").strip()
-        gymnase = str(row.get("gymnase", "") or "").strip()
-        lien = str(row.get("lien", "") or "").strip()
+        gymnase = clean_val(row.get("gymnase"))  # NaN -> "", jamais "nan"
+        lien = clean_val(row.get("lien"))
         if lien and gymnase and (score or not played_only):
             # Réapplique la mise en forme (casse de titre + retrait code postal) sur les
             # valeurs relues du cache : les rattrape automatiquement au run suivant si elles
@@ -384,11 +384,11 @@ def load_club_salle_cache(outdir: str, played_only: bool = True) -> dict:
             # migration à part (même mécanisme qui a permis de corriger tout l'historique quand
             # sentence_case -> title_case_fr, 2026-09-27).
             gymnase = title_case_fr(gymnase)
-            ville = title_case_fr(strip_postal_code(str(row.get("ville", "") or "")))
+            ville = title_case_fr(strip_postal_code(clean_val(row.get("ville"))))
             cache[lien] = {
                 "gymnase": gymnase,
                 "ville": ville,
-                "adresse_complete": str(row.get("adresse_complete", "") or ""),
+                "adresse_complete": clean_val(row.get("adresse_complete")),
             }
     return cache
 
