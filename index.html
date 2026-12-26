@@ -1419,6 +1419,22 @@ ${rows}
 // (déjà fetché par l'appelant, souvent lu localement côté Python plutôt que via HTTP — voir
 // scripts/push_weekend_news.py) d'un instantané data/classements_history/*.csv antérieur à ce
 // week-end, ou '' si aucun disponible (évolution alors omise plutôt que fausse).
+// Match décidé par pénalité : `score` garde la valeur officielle FFHB (« 20 - PE »),
+// `score_terrain` le score joué quand il est connu.
+function estPenalite(r) { return /(^|-)\s*PE\s*(-|$)/.test(String(r['score'] || '').trim()); }
+function scoreAffiche(r) { return (estPenalite(r) && String(r['score_terrain'] || '').trim()) || r['score'] || ''; }
+// usIsDomicile : true / false, ou null si on ne sait pas quel côté est le club.
+function mentionPenalite(r, usIsDomicile) {
+  if (!estPenalite(r)) return '';
+  if (usIsDomicile === null) return 'pénalité';
+  const [dom, ext] = String(r['score']).split('-').map(v => v.trim());
+  return (usIsDomicile ? dom : ext) === 'PE' ? 'défaite par pénalité' : 'victoire par pénalité';
+}
+function scoreCellHtml(r, usIsDomicile) {
+  const mention = mentionPenalite(r, usIsDomicile);
+  return `<b>${scoreAffiche(r)}</b>${mention ? ` <i>(${mention})</i>` : ''}`;
+}
+
 function renderWeekendResultsTable(rows, mappingRows, classementsRows, historyText) {
   const historyRows = historyText ? parseCSV(historyText) : [];
 
@@ -1506,11 +1522,12 @@ function renderWeekendResultsTable(rows, mappingRows, classementsRows, historyTe
   const body = enriched.map(({ r, ref, label, section }) => {
     const dom = r['domicile'] || '';
     const ext = r['extérieur'] || '';
-    const score = r['score'] || '';
+    const score = scoreAffiche(r);
+    const penalite = estPenalite(r) ? '<br><i>pénalité</i>' : '';
     // Un match amical n'a pas de classement de championnat associé à afficher — indiqué
     // explicitement plutôt que de laisser la case vide (demande de Julien).
     const classement = horsChampionnatLabel(r) || classementCell(ref);
-    return `<tr><td><b>${section}</b><br>${label}</td><td>${dom}</td><td><b>${score}</b>${resultBadge(r, ref)}</td><td>${ext}</td><td>${classement}</td></tr>`;
+    return `<tr><td><b>${section}</b><br>${label}</td><td>${dom}</td><td><b>${score}</b>${resultBadge(r, ref)}${penalite}</td><td>${ext}</td><td>${classement}</td></tr>`;
   }).join('');
 
   if (!enriched.length) {
@@ -1545,6 +1562,7 @@ function renderWeekendTeamBlocks(rows) {
     const eq1 = r['Eq1'] || '';
     const eq2 = r['Eq2'] || '';
     const score = `${r['Eq1Score'] || ''} - ${r['Eq2Score'] || ''}`;
+    const penalite = /pénalité/i.test(r['WinLose'] || '') ? ` <i>(${r['WinLose'].replace(' (pénalité)', ' par pénalité').toLowerCase()})</i>` : '';
     const photo = (r['PhotoEq'] || '').trim();
     // align="center" (attribut HTML, pas une règle CSS) + width en attribut HTML plutôt qu'en
     // style — même raison que align="center" sur <table> ailleurs dans ce fichier : survit au
@@ -1572,7 +1590,7 @@ function renderWeekendTeamBlocks(rows) {
     }
     return `<p>&nbsp;</p>
 <p style="background-color:#1a1a1a;color:#ffffff"><b>${label}</b></p>
-<p>${eq1} <b>${score}</b> ${eq2}</p>
+<p>${eq1} <b>${score}</b> ${eq2}${penalite}</p>
 ${mediaPart}`;
   }).join('\n');
 }
@@ -1621,7 +1639,13 @@ function summarizeWeekendForAI(resultRows, mappingRows, classementsRows, history
       : equipeLabel(r);
     const dom = r['domicile'] || '';
     const ext = r['extérieur'] || '';
-    const score = r['score'] || '';
+    let score = scoreAffiche(r);
+    if (estPenalite(r)) {
+      const us = ref ? ref['equipe_ffhb_proposee'] : '';
+      const domUs = us ? matchesUs(dom, us) : false, extUs = us ? matchesUs(ext, us) : false;
+      const mention = mentionPenalite(r, domUs === extUs ? null : domUs);
+      score += ` [${mention} : résultat décidé hors du terrain, le score affiché ne dit pas qui a gagné]`;
+    }
     // Même règle "Amical" que renderWeekendResultsTable (classementCell) — ne pas laisser l'IA
     // recevoir/afficher un classement de championnat pour un match hors championnat.
     const horsChamp = horsChampionnatLabel(r);
@@ -1661,7 +1685,7 @@ function renderFFHBTable(rows) {
     }
     const lieu = r['gymnase'] ? `${r['gymnase']}${r['ville'] ? ' — ' + r['ville'] : ''}` : '';
     // Tournoi M7/M9 : on ne compte pas le score, jamais de "à venir" dans cette colonne.
-    const score = isTournoiRow(r) ? '<span style="color:#999;">—</span>' : (String(r['score'] || '').trim() ? `<b>${r['score']}</b>` : '<span style="color:#999;">à venir</span>');
+    const score = isTournoiRow(r) ? '<span style="color:#999;">—</span>' : (String(r['score'] || '').trim() ? scoreCellHtml(r, r['_domext'] ? r['_domext'] !== 'EXT' : null) : '<span style="color:#999;">à venir</span>');
     const classement = r['_classement'] || '<span style="color:#999;">—</span>';
     const domext = r['_domext'] || '<span style="color:#999;">—</span>';
     const adversaire = r['_adversaire'] || `${r['domicile']} – ${r['extérieur']}`;
@@ -1953,11 +1977,11 @@ function renderCalendrierCompletTable(rows, ref, poule) {
     }
     const lieu = r['gymnase'] ? `${r['gymnase']}${r['ville'] ? ' — ' + r['ville'] : ''}` : '';
     // Tournoi M7/M9 : on ne compte pas le score, jamais de "à venir" dans cette colonne.
-    const score = isTournoiRow(r) ? '<span style="color:#999;">—</span>' : (String(r['score'] || '').trim() ? `<b>${r['score']}</b>` : '<span style="color:#999;">à venir</span>');
 
     const domicile = r['domicile'] || '';
     const exterieur = r['extérieur'] || '';
     const usIsDomicile = matchesUs(domicile, ref['equipe_ffhb_proposee']);
+    const score = isTournoiRow(r) ? '<span style="color:#999;">—</span>' : (String(r['score'] || '').trim() ? scoreCellHtml(r, usIsDomicile) : '<span style="color:#999;">à venir</span>');
     const opponentRaw = usIsDomicile ? exterieur : domicile;
     const adversaire = opponentRaw ? (isTournoiRow(r) ? `Tournoi : ${opponentRaw}` : cleanOpponentLabel(opponentRaw)) : `${domicile} – ${exterieur}`;
     // Tournoi : pas de notion domicile/extérieur tant que le lieu n'est pas connu (plateau à plusieurs).

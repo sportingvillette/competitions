@@ -62,7 +62,7 @@ def equipe_label(categorie: str, genre: str, indice: str) -> str:
 
 
 def find_eligible(rows: list) -> list:
-    eligible = []
+    eligible, penalites = [], []
     for r in rows:
         eq1score = (r.get("Eq1Score", "") or "").strip()
         eq2score = (r.get("Eq2Score", "") or "").strip()
@@ -85,6 +85,10 @@ def find_eligible(rows: list) -> list:
             # tournois M9 du 7 novembre) : sans cette exclusion, une story "Match nul 0-0"
             # serait générée pour un plateau.
             continue
+        if "pénalité" in winlose.casefold() or "PE" in (eq1score.upper(), eq2score.upper()):
+            # Résultat décidé par pénalité : le score ne dit pas qui a gagné, pas de story.
+            penalites.append(f"{match_id} ({winlose})")
+            continue
 
         eligible.append({
             "match_id": match_id,
@@ -103,6 +107,8 @@ def find_eligible(rows: list) -> list:
             "winlose": winlose,
             "photo_url": photo,
         })
+    if penalites:
+        print(f"Ignoré(s) pour pénalité, sans story : {', '.join(penalites)}", file=sys.stderr)
     return eligible
 
 

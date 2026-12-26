@@ -738,8 +738,67 @@ def find_our_side(domicile: str, exterieur: str, us_name: str):
     return None if is_dom == is_ext else is_dom
 
 
-def build_match_payload(row, t) -> dict:
-    """Construit le payload JSON pour un match scrapé, prêt à envoyer au Web App."""
+def score_chiffre(score: str):
+    """("30", "34") pour un score joué "30 - 34". None pour un vide, un « PE » ou un "0 - 0"
+    (la page de saisie enregistre 0 - 0 quand on n'a touché qu'à l'état du match)."""
+    m = re.match(r"^\s*(\d+)\s*-\s*(\d+)\s*$", score or "")
+    if not m or (int(m.group(1)) == 0 and int(m.group(2)) == 0):
+        return None
+    return m.group(1), m.group(2)
+
+
+def est_penalite(score: str) -> bool:
+    return PENALITE in [part.strip() for part in (score or "").split(" - ")]
+
+
+@functools.lru_cache(maxsize=1)
+def load_sheet_scores():
+    """Scores chiffrés de la feuille Matchs publiée, {code: (eq1, eq2)}, y compris ceux saisis
+    à la main. None si la feuille est illisible : dans ce cas on n'y écrit aucun score « PE »."""
+    try:
+        sheet = pd.read_csv(MATCHS_CSV_URL, encoding="utf-8", dtype=str).fillna("")
+        scores = {}
+        for _, r in sheet.iterrows():
+            found = score_chiffre(f"{r['Eq1Score']} - {r['Eq2Score']}")
+            if found:
+                scores[r["Code Gesthand"].strip()] = found
+        return scores
+    except Exception as e:
+        print(f"  ⚠ Feuille Matchs illisible, scores « PE » non envoyés : {e}")
+        return None
+
+
+def load_score_history(calendrier: pd.DataFrame) -> dict:
+    """Dernier score joué connu par rencontre, d'après le calendrier du run précédent."""
+    history = {}
+    if calendrier is None or calendrier.empty:
+        return history
+    for _, row in calendrier.iterrows():
+        code = extract_ffhb_id(_s(row.get("lien", "")))
+        found = score_chiffre(_s(row.get("score_terrain", ""))) or score_chiffre(_s(row.get("score", "")))
+        if code and found:
+            history[code] = found
+    return history
+
+
+def add_score_terrain(team_df: pd.DataFrame, history: dict) -> pd.DataFrame:
+    """Colonne score_terrain : remplie seulement quand le score officiel est « PE ». La feuille
+    Matchs passe avant l'historique du calendrier (score saisi ou corrigé à la main)."""
+    values = []
+    for _, row in team_df.iterrows():
+        found = None
+        code = extract_ffhb_id(_s(row.get("lien", "")))
+        if code and est_penalite(_s(row.get("score", ""))):
+            found = (load_sheet_scores() or {}).get(code) or history.get(code)
+        values.append(f"{found[0]} - {found[1]}" if found else "")
+    team_df["score_terrain"] = values
+    return team_df
+
+
+def build_match_payload(row, t, feuille=None, feuille_lue=True) -> dict:
+    """Construit le payload JSON pour un match scrapé, prêt à envoyer au Web App.
+
+    feuille : scores de la feuille Matchs (load_sheet_scores), utiles pour les seuls « PE »."""
     if is_tournoi_row(row):
         return build_tournoi_payload(row, t)
 
@@ -773,10 +832,15 @@ def build_match_payload(row, t) -> dict:
         if format_score(s_dom, s_ext):
             eq1score, eq2score = s_dom, s_ext
             us_score, other_score = (s_dom, s_ext) if us_is_domicile else (s_ext, s_dom)
-            if us_score == PENALITE:
-                winlose = "Défaite"
-            elif other_score == PENALITE:
-                winlose = "Victoire"
+            if PENALITE in (us_score, other_score):
+                winlose = "Défaite (pénalité)" if us_score == PENALITE else "Victoire (pénalité)"
+                # La feuille garde le score joué. Renvoyer ses propres chiffres ne change rien
+                # mais verrouille la saisie manuelle. Feuille illisible : aucun score envoyé.
+                terrain = (feuille or {}).get(ffhb_id) or score_chiffre(_s(row.get("score_terrain", "")))
+                if not feuille_lue:
+                    eq1score = eq2score = ""
+                elif terrain:
+                    eq1score, eq2score = terrain
             else:
                 diff = int(us_score) - int(other_score)
                 winlose = "Victoire" if diff > 0 else ("Défaite" if diff < 0 else "Match Nul")
@@ -829,7 +893,8 @@ def sync_matches_to_sheet(team_calendrier, t) -> int:
         return 0
     n_ok = 0
     for _, row in team_calendrier.iterrows():
-        payload = build_match_payload(row, t)
+        feuille = load_sheet_scores() if est_penalite(_s(row.get("score", ""))) else {}
+        payload = build_match_payload(row, t, feuille=feuille, feuille_lue=feuille is not None)
         if payload and post_match_to_sheet(payload):
             n_ok += 1
     return n_ok
@@ -873,7 +938,8 @@ def post_progress(team_index=0, team_total=0, team_label="", phase=None,
     except Exception:
         pass
 
-def scrape_one_mapping_row(page, poule_cache: dict, salle_cache: dict, t: dict, on_journee=None, on_match=None):
+def scrape_one_mapping_row(page, poule_cache: dict, salle_cache: dict, t: dict, on_journee=None, on_match=None,
+                           score_history: dict = None):
     """Scrape la poule d'une ligne de mapping (avec cache par poule) et retourne
     (lignes_calendrier_ou_None, ligne_classement_ou_None) pour cette équipe."""
     base_url = t["poule_url"]
@@ -904,6 +970,7 @@ def scrape_one_mapping_row(page, poule_cache: dict, salle_cache: dict, t: dict, 
                 team_df = ffhb_json.enrich_salle(team_df, salle_cache, on_match=on_match)
             else:
                 team_df = enrich_salle(page, team_df, salle_cache, on_match=on_match)
+            team_df = add_score_terrain(team_df, score_history or {})
             team_df.insert(0, "phase", t["phase"])
             team_df.insert(0, "categorie", t["categorie"])
             team_df.insert(0, "indice", t["indice"])
@@ -953,6 +1020,8 @@ def run_club_scrape(outdir: str):
         return
 
     salle_cache = load_club_salle_cache(outdir)
+    previous = os.path.join(outdir, "calendrier_club.csv")
+    score_history = load_score_history(pd.read_csv(previous, encoding="utf-8-sig") if os.path.exists(previous) else None)
     poule_cache = {}
     calendrier_rows = []
     classement_rows = []
@@ -961,7 +1030,7 @@ def run_club_scrape(outdir: str):
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
         for _, t in mapping.iterrows():
-            cal, cls = scrape_one_mapping_row(page, poule_cache, salle_cache, t)
+            cal, cls = scrape_one_mapping_row(page, poule_cache, salle_cache, t, score_history=score_history)
             if cal is not None:
                 calendrier_rows.append(cal)
             if cls is not None:
@@ -1175,6 +1244,7 @@ def run_club_scrape_ci(mapping_dir: str, outdir: str, teams_filter: str, mode: s
     prev_classements = pd.read_csv(classements_path, encoding="utf-8-sig") if os.path.exists(classements_path) else pd.DataFrame()
 
     salle_cache = load_club_salle_cache(outdir, played_only=(mode != "json"))
+    score_history = load_score_history(prev_calendrier)
     poule_cache = {}
     calendrier_rows = []
     classement_rows = []
@@ -1206,7 +1276,8 @@ def run_club_scrape_ci(mapping_dir: str, outdir: str, teams_filter: str, mode: s
 
             post_progress(team_index, team_total, label)
             try:
-                cal, cls = scrape_one_mapping_row(page, poule_cache, salle_cache, t, on_journee=on_journee, on_match=on_match)
+                cal, cls = scrape_one_mapping_row(page, poule_cache, salle_cache, t, on_journee=on_journee,
+                                                  on_match=on_match, score_history=score_history)
                 if cal is not None:
                     calendrier_rows.append(cal)
                 else:

@@ -317,8 +317,17 @@ lit déjà le Google Sheet. Écrit aussi directement dans la sheet "Matchs"
   (`--mode navigateur`, ou choix `mode` du workflow manuel).
 
 Un score « PE » (ex. « 20 - PE ») signifie que ce côté a perdu par pénalité :
-il est conservé tel quel (CSV, colonnes Eq1Score/Eq2Score) et `WinLose` en
+il est conservé tel quel dans la colonne `score` du CSV et `WinLose` en
 tient compte. Tout code qui lit un score doit accepter cette valeur.
+
+**Score du terrain des matchs « PE »** : `score` (calendrier_club.csv) garde la
+valeur officielle, la colonne `score_terrain` garde le dernier score joué connu
+(feuille Matchs d'abord, saisie manuelle comprise, sinon calendrier précédent).
+La feuille reçoit ce score joué dans `Eq1Score`/`Eq2Score` (« PE » seulement si
+aucun score n'est connu) et `WinLose` = `Victoire (pénalité)` ou
+`Défaite (pénalité)`, du point de vue du club. Feuille publiée illisible : aucun
+score « PE » n'est envoyé. Un code qui lit `WinLose` doit accepter ces libellés ;
+un score joué ne dit alors pas qui a gagné. Pas de story pour ces matchs.
 
 Les pages de match contiennent des noms de joueurs et d'arbitres : ne jamais
 les enregistrer (dépôt public).
