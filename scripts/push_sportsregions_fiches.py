@@ -69,9 +69,11 @@ GENERATE_JS = """
       const records = buildRecords(rows);
       const clText = await fetchText(CLASSEMENTS_CLUB_URL);
       const classementsRows = parseCSV(clText);
+      const calendrierRows = await loadCalendrierClub();
+      const mappingRows = await loadTeamMappingRows();
       return records.map(r => ({
         section: r.section, categorie: r.categorie, genre: r.genre, indice: r.indice,
-        html: renderEquipeFicheSportsRegions(r, classementsRows),
+        html: renderEquipeFicheSportsRegions(r, classementsRows, calendrierRows, mappingRows),
       }));
     }
 """
