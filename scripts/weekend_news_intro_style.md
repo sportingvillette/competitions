@@ -26,6 +26,10 @@ Un résumé texte des résultats du week-end (équipe, score, domicile/extérieu
   qu'un ou deux matchs, ne force pas un enthousiasme disproportionné.
 - **Mentionne les défaites avec respect**, sans les minimiser ni les dramatiser —
   un week-end mitigé se raconte normalement, ce n'est pas gênant.
+- **Matchs décidés par pénalité** (signalés « par pénalité » dans le résumé) : ne
+  présente jamais une victoire par pénalité comme gagnée sur le terrain, ni une
+  défaite par pénalité comme perdue sur le terrain. N'en parle que si c'est utile,
+  en disant que le résultat a été décidé par pénalité, sans en supposer la cause.
 - **Jamais d'invention** : ne mentionne aucun nom de joueur, aucun détail de jeu
   (actions, buteurs...) qui ne serait pas dans les données fournies. Les
   commentaires de coachs peuvent être cités ou reformulés brièvement, jamais
