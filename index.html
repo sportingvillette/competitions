@@ -624,7 +624,10 @@ function indentedLines(lines) {
   return lines.map(l => TAB_INDENT + l).join('<br>');
 }
 
-function renderEquipeFicheSportsRegions(r, classementsRows) {
+// calendrierRows + mappingRows (facultatifs) : pour une phase terminée (tous les matchs de
+// championnat de l'équipe ont un score), la liste des équipes de la poule devient le
+// classement final, notre équipe en gras.
+function renderEquipeFicheSportsRegions(r, classementsRows, calendrierRows = [], mappingRows = []) {
   const label = r.categorie + (r.indice ? ' ' + r.indice : '');
   const sectionColor = SECTION_COLORS[r.section] || DEFAULT_SECTION_COLOR;
 
@@ -666,6 +669,27 @@ ${trainRows}
     : '';
 
   const bothPhases = !!(r.p1.niveau && r.p2.niveau);
+  function phaseRef(phaseKey) {
+    return { section: r.section || '', indice: r.indice || '', categorie: r.categorie || '', phase: phaseKey };
+  }
+  // Lignes du classement final (équipes dans l'ordre, la nôtre en gras), ou null tant que la
+  // phase n'est pas terminée ou qu'on ne sait pas la classer.
+  function classementFinal(phaseKey) {
+    const ref = phaseRef(phaseKey);
+    const matchs = calendrierRows.filter(m => keyMatch(m, ref) && !horsChampionnatLabel(m));
+    if (!matchs.length || matchs.some(m => !String(m['score'] || '').trim())) return null;
+    const poule = classementsRows.filter(c => keyMatch(c, ref))
+      .sort((a, b) => (parseInt(a['Pos.'], 10) || 0) - (parseInt(b['Pos.'], 10) || 0));
+    if (!poule.some(c => parseInt(c['Points'], 10) > 0)) return null;
+    const team = mappingRows.find(m => keyMatch(m, ref));
+    const us = ((team && team['equipe_ffhb_proposee']) || '').toUpperCase().trim();
+    const isUs = c => (c['Club'] || '').toUpperCase().trim() === us;
+    if (!us || !poule.some(isUs)) return null;
+    return poule.map((c, i) => {
+      const line = `${i + 1}. ${cleanOpponentLabel(c['Club'])}`;
+      return isUs(c) ? `<b>${line}</b>` : line;
+    });
+  }
   function pouleClubs(phaseKey) {
     // cleanOpponentLabel (définie plus bas dans ce fichier, hissée par la déclaration
     // function) retire le préfixe de poule et l'indice d'équipe éventuel des noms bruts
@@ -685,8 +709,13 @@ ${trainRows}
     const poulePart = phase.poule ? ` (poule ${phase.poule})` : '';
     const lines = [`<b>${phaseLabel} :</b> ${phase.niveau}${poulePart}`];
     if (phase.lien) lines.push(`<a href="${phase.lien}" target="_blank" rel="noopener">Voir la poule sur FFHB</a>`);
-    const clubs = pouleClubs(phaseKey);
-    if (clubs.length) {
+    const classement = classementFinal(phaseKey);
+    const clubs = classement ? [] : pouleClubs(phaseKey);
+    if (classement) {
+      lines.push('');
+      lines.push(`<b>Classement final${bothPhases ? ' (' + phaseLabel + ')' : ''} :</b>`);
+      lines.push(...classement);
+    } else if (clubs.length) {
       lines.push(''); // ligne vide avant "Équipes de la poule" (encore trop serré sans ça)
       lines.push(`<b>Équipes de la poule${bothPhases ? ' (' + phaseLabel + ')' : ''} :</b>`);
       lines.push(...clubs);
