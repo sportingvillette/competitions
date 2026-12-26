@@ -1,5 +1,5 @@
 {
-  "derniere_maj": "2026-12-26T08:17:40.615786+00:00",
+  "derniere_maj": "2026-12-26T09:07:26.890455+00:00",
   "mode": "complet",
   "equipes_rafraichies": [
     "Entente_Villette_Genas_A_M13_P1",
@@ -71,5 +71,22 @@
   "liens_sans_poule": [
     "Entente_Lyon_Est_Handball_A_Seniors_P1",
     "Sporting_Villette_M7_P1"
-  ]
+  ],
+  "envois": {
+    "envoi_complet": false,
+    "envoyes": 0,
+    "inchanges": 510,
+    "echecs": 0
+  },
+  "envois_en_echec": [],
+  "temps_secondes": {
+    "lecture_ffhb": 172,
+    "lecture_feuille": 1,
+    "envoi_matchs": 0,
+    "envoi_progression": 65
+  },
+  "appels": {
+    "matchs": 0,
+    "progression": 66
+  }
 }
