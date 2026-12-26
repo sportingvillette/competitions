@@ -1,5 +1,5 @@
 {
-  "derniere_maj": "2026-12-25T17:00:17.815626+00:00",
+  "derniere_maj": "2026-12-26T06:16:26.439566+00:00",
   "mode": "complet",
   "equipes_rafraichies": [
     "Entente_Villette_Genas_A_M13_P1",
@@ -15,6 +15,7 @@
     "Entente_Villette_Genas_F_M15_P1",
     "Sporting_Villette_A_Seniors_P1",
     "Entente_Lyon_Est_Handball_A_M11_P1",
+    "Entente_Lyon_Est_Handball_B_M11_P1",
     "Entente_Lyon_Est_Handball_A_M13_P1",
     "Entente_Lyon_Est_Handball_B_M13_P1",
     "Entente_Lyon_Est_Handball_C_M13_P1",
@@ -63,13 +64,12 @@
   ],
   "erreurs": [],
   "equipes_sans_match": [],
-  "equipes_rafraichies_sans_nouveau_match": [
-    "Entente_Lyon_Est_Handball_A_M15_P1",
-    "Entente_Lyon_Est_Handball_B_M15_P1",
-    "Entente_Est_Lyonnais_R_s_M15_P1",
-    "Entente_Lyon_Est_Handball_B_M18_P1",
-    "Entente_Est_Lyonnais_A_M18_P1",
-    "Entente_Lyon_Est_Handball_M9_P1"
-  ],
-  "matchs_a_verifier": []
+  "equipes_rafraichies_sans_nouveau_match": [],
+  "matchs_a_verifier": [],
+  "noms_introuvables": [],
+  "equipes_sans_nom": [],
+  "liens_sans_poule": [
+    "Entente_Lyon_Est_Handball_A_Seniors_P1",
+    "Sporting_Villette_M7_P1"
+  ]
 }
