@@ -1396,49 +1396,68 @@ function renderCalendriersClassementsPage(mappingRows, classementsRows, calendri
     // de Julien, 2026-08-20).
     const allZero = rowsForKey.every(c => !(parseInt(c['Points'], 10) > 0));
     if (allZero) return '';
+    // Aucun match avec score pour l'équipe (ex. plateaux M7/M9) : un rang ne voudrait rien dire.
+    if (!journeesJouees(r)) return '';
     const pos = findPosInPoule(rowsForKey, r['equipe_ffhb_proposee']);
     return pos ? `${ordinalFr(pos)} / ${rowsForKey.length}` : '';
   }
 
-  const sectionOrder = [];
-  const bySection = {};
-  mappingRows.forEach(r => {
-    const section = r['section'];
-    if (!sectionOrder.includes(section)) sectionOrder.push(section);
-    (bySection[section] = bySection[section] || []).push(r);
-  });
-
-  let rows = '';
-  for (const section of sectionOrder) {
-    const color = SECTION_COLORS[section] || DEFAULT_SECTION_COLOR;
-    const teams = [...bySection[section]].sort((a, b) => {
-      const ca = catRank(a['categorie']), cb = catRank(b['categorie']);
-      if (ca !== cb) return ca - cb;
-      const ia = a['indice'] || '', ib = b['indice'] || '';
-      if (ia !== ib) return ia.localeCompare(ib);
-      return (a['phase'] || '').localeCompare(b['phase'] || '');
-    });
-    rows += `<tr><td colspan="6" style="background-color:${color};color:#ffffff"><b>${section}</b></td></tr>`;
-    for (const r of teams) {
-      const phaseNum = (r['phase'] || '').replace('P', '') || '1';
-      const lienPart = r['poule_url'] ? `<a href="${r['poule_url']}" target="_blank" rel="noopener">Lien FFHB</a>` : '';
-      rows += `<tr><td><b>${teamLabel(r)}</b></td><td>${phaseNum}</td><td>${journeesJouees(r)}</td><td>${r['niveau'] || ''}</td><td>${lienPart}</td><td>${poulePos(r)}</td></tr>`;
-    }
+  // Phase terminée : tous les matchs de championnat de l'équipe ont un score.
+  function terminee(r) {
+    const matchs = calendrierRows.filter(c => keyMatch(c, r) && !horsChampionnatLabel(c));
+    return matchs.length > 0 && matchs.every(c => (c['score'] || '').trim() !== '');
   }
+  const finies = mappingRows.filter(terminee);
+  // Sans lien de poule (Loisirs) : pas de championnat, rien à classer.
+  const enCours = mappingRows.filter(r => r['poule_url'] && !terminee(r));
 
-  // <p>&nbsp;</p> devant le tableau : ancre stable pour la préservation d'intro côté Python
-  // (push_calendriers_classements.py, split_intro_and_generated) — toujours régénérée avec le
-  // tableau, jamais absente, sinon la frontière intro/généré dérive d'un run à l'autre (même
-  // piège que documenté pour la page planning entraînements).
-  // align="center" (attribut HTML historique, pas un style CSS) plutôt que margin:auto — même
-  // raison que border/cellpadding/cellspacing ailleurs dans ce fichier : survit au filtrage de
-  // l'éditeur SportsRégions, contrairement à une règle CSS. Demandé par Julien (2026-08-20),
-  // page rendue alignée à gauche sans ça.
-  return `<p>&nbsp;</p>
-<table align="center" border="1" cellpadding="6" cellspacing="0">
-<tr><th style="background-color:#1a1a1a;color:#ffffff">Équipe</th><th style="background-color:#1a1a1a;color:#ffffff">Phase</th><th style="background-color:#1a1a1a;color:#ffffff">Journées jouées</th><th style="background-color:#1a1a1a;color:#ffffff">Niveau</th><th style="background-color:#1a1a1a;color:#ffffff">Lien</th><th style="background-color:#1a1a1a;color:#ffffff">Classement</th></tr>
+  const th = t => `<th style="background-color:#1a1a1a;color:#ffffff">${t}</th>`;
+  function tableau(lignes, titre, titreRang) {
+    const sectionOrder = [];
+    const bySection = {};
+    lignes.forEach(r => {
+      const section = r['section'];
+      if (!sectionOrder.includes(section)) sectionOrder.push(section);
+      (bySection[section] = bySection[section] || []).push(r);
+    });
+    let rows = '';
+    for (const section of sectionOrder) {
+      const color = SECTION_COLORS[section] || DEFAULT_SECTION_COLOR;
+      const teams = [...bySection[section]].sort((a, b) => {
+        const ca = catRank(a['categorie']), cb = catRank(b['categorie']);
+        if (ca !== cb) return ca - cb;
+        return teamLabel(a).localeCompare(teamLabel(b));
+      });
+      rows += `<tr><td colspan="5" style="background-color:${color};color:#ffffff"><b>${section}</b></td></tr>`;
+      for (const r of teams) {
+        const lienPart = r['poule_url'] ? `<a href="${r['poule_url']}" target="_blank" rel="noopener">Lien FFHB</a>` : '';
+        rows += `<tr><td><b>${teamLabel(r)}</b></td><td>${journeesJouees(r)}</td><td>${r['niveau'] || ''}</td><td>${lienPart}</td><td>${poulePos(r)}</td></tr>`;
+      }
+    }
+    return `<table align="center" border="1" cellpadding="6" cellspacing="0">
+<caption><b>${titre}</b></caption>
+<tr>${th('Équipe')}${th('Journées jouées')}${th('Niveau')}${th('Lien')}${th(titreRang)}</tr>
 ${rows}
 </table>`;
+  }
+  // Un titre par numéro de phase, la plus récente d'abord.
+  function parPhase(lignes, titre, titreRang) {
+    const phases = [...new Set(lignes.map(r => (r['phase'] || 'P1').replace('P', '')))].sort().reverse();
+    return phases.map(n => tableau(lignes.filter(r => (r['phase'] || 'P1').replace('P', '') === n), `Phase ${n} - ${titre}`, titreRang)).join('\n<p>&nbsp;</p>\n');
+  }
+
+  // <p>&nbsp;</p> devant le premier tableau : ancre stable pour la préservation d'intro côté
+  // Python (push_calendriers_classements.py, split_intro_and_generated, qui coupe au dernier <p>
+  // avant le premier <table>) — toujours régénérée, sinon la frontière intro/généré dérive. Les
+  // titres sont des <caption> : un <p> devant le premier tableau se dupliquerait à chaque run.
+  // align="center" (attribut HTML historique, pas un style CSS) survit au filtrage de l'éditeur
+  // SportsRégions, comme border/cellpadding/cellspacing.
+  const blocs = [
+    parPhase(enCours, 'en cours', 'Classement'),
+    parPhase(finies, 'terminée', 'Classement final'),
+  ].filter(Boolean).join('\n<p>&nbsp;</p>\n');
+  return `<p>&nbsp;</p>
+${blocs}`;
 }
 
 // ---------- Tableau de synthèse "résultats du week-end" (news SportsRégions) ----------
