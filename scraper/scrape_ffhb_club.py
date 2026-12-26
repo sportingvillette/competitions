@@ -717,6 +717,27 @@ def build_tournoi_payload(row, t) -> dict:
     }
 
 
+def _side_key(name: str) -> str:
+    """Forme comparable d'un nom d'équipe, brut (FFHB) ou déjà nettoyé (calendrier_club.csv).
+    "Ent." et "Entente" sont équivalents : la FFHB a renommé des équipes d'une forme à l'autre."""
+    return re.sub(r"^ent\.\s*", "entente ", norm_name(_format_clean_opponent(name)))
+
+
+def find_our_side(domicile: str, exterieur: str, us_name: str):
+    """True si nous sommes à domicile, False à l'extérieur, None si on ne peut pas le savoir.
+
+    L'égalité sur les noms bruts (cas du scrape) est testée d'abord. Sinon (resync-sheet, qui
+    relit des noms nettoyés), on nettoie les deux côtés avant de comparer."""
+    wanted = norm_name(us_name)
+    if norm_name(domicile) == wanted:
+        return True
+    if norm_name(exterieur) == wanted:
+        return False
+    key = _side_key(us_name)
+    is_dom, is_ext = _side_key(domicile) == key, _side_key(exterieur) == key
+    return None if is_dom == is_ext else is_dom
+
+
 def build_match_payload(row, t) -> dict:
     """Construit le payload JSON pour un match scrapé, prêt à envoyer au Web App."""
     if is_tournoi_row(row):
@@ -729,7 +750,11 @@ def build_match_payload(row, t) -> dict:
     domicile = _s(row.get("domicile", ""))
     exterieur = _s(row.get("extérieur", ""))
     us_name = _s(t.get("equipe_ffhb_proposee", ""))
-    us_is_domicile = norm_name(domicile) == norm_name(us_name)
+    us_is_domicile = find_our_side(domicile, exterieur, us_name)
+    if us_is_domicile is None:
+        print(f"    ⚠ Côté domicile/extérieur introuvable pour '{us_name}' "
+              f"({domicile} / {exterieur}) — match non envoyé ({ffhb_id}).")
+        return None
 
     our_indice = _s(t.get("indice", ""))
     if us_is_domicile:
