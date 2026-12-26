@@ -751,21 +751,102 @@ def est_penalite(score: str) -> bool:
     return PENALITE in [part.strip() for part in (score or "").split(" - ")]
 
 
+# Colonne de la feuille Matchs -> champ du payload, telles que les écrit upsertMatch (Code.gs).
+# Les premières sont toujours écrites (un vide efface la cellule) ; les secondes sont
+# ignorées quand elles sont vides.
+COLONNES_TOUJOURS = {
+    "Catégorie": "categorie", "Genre": "genre", "Index": "index", "Championnat": "championnat",
+    "Poule": "poule", "Journée": "journee", "Eq1": "eq1", "Eq1X": "eq1x", "Eq2": "eq2", "Eq2X": "eq2x",
+    "Gymnase": "gymnase", "Ville": "ville",
+}
+COLONNES_SI_REMPLIES = {
+    "Date": "date", "Heure": "heure", "Eq1Score": "eq1score", "Eq2Score": "eq2score", "WinLose": "winlose",
+}
+
+# Compteurs et temps du passage, repris dans last_update.json.
+STATS = {}
+
+
+def reset_stats():
+    STATS.clear()
+    STATS.update(envoyes=0, inchanges=0, echecs=[], temps_ffhb=0.0, temps_feuille=0.0,
+                 temps_envois=0.0, temps_progression=0.0, appels_envois=0, appels_progression=0)
+
+
+reset_stats()
+
+
 @functools.lru_cache(maxsize=1)
-def load_sheet_scores():
-    """Scores chiffrés de la feuille Matchs publiée, {code: (eq1, eq2)}, y compris ceux saisis
-    à la main. None si la feuille est illisible : dans ce cas on n'y écrit aucun score « PE »."""
+def load_sheet():
+    """Feuille Matchs publiée, {code: ligne}, lue une seule fois par passage. None si elle est
+    illisible, vide ou s'il manque des colonnes."""
+    start = time.monotonic()
     try:
-        sheet = pd.read_csv(MATCHS_CSV_URL, encoding="utf-8", dtype=str).fillna("")
-        scores = {}
-        for _, r in sheet.iterrows():
-            found = score_chiffre(f"{r['Eq1Score']} - {r['Eq2Score']}")
-            if found:
-                scores[r["Code Gesthand"].strip()] = found
-        return scores
+        sheet = pd.read_csv(MATCHS_CSV_URL, encoding="utf-8", dtype=str, keep_default_na=False)
+        sheet.columns = [c.strip() for c in sheet.columns]
+        wanted = ["Code Gesthand", "Score Source", *COLONNES_TOUJOURS, *COLONNES_SI_REMPLIES]
+        missing = [c for c in wanted if c not in sheet.columns]
+        if missing:
+            raise ValueError(f"colonnes manquantes : {', '.join(missing)}")
+        rows = {}
+        for row in sheet.to_dict("records"):
+            # Comme findRowByCode dans Code.gs : la première ligne d'un code fait foi.
+            rows.setdefault(row["Code Gesthand"].strip(), row)
+        rows.pop("", None)
+        if not rows:
+            raise ValueError("aucune ligne")
+        return rows
     except Exception as e:
-        print(f"  ⚠ Feuille Matchs illisible, scores « PE » non envoyés : {e}")
+        print(f"  ⚠ Feuille Matchs inexploitable (tous les matchs seront envoyés, sans score « PE ») : {e}")
         return None
+    finally:
+        STATS["temps_feuille"] += time.monotonic() - start
+
+
+def load_sheet_scores():
+    """Scores chiffrés de la feuille, {code: (eq1, eq2)}, y compris ceux saisis à la main.
+    None si la feuille est illisible : dans ce cas on n'y écrit aucun score « PE »."""
+    rows = load_sheet()
+    if rows is None:
+        return None
+    scores = {}
+    for code, row in rows.items():
+        found = score_chiffre(f"{row['Eq1Score']} - {row['Eq2Score']}")
+        if found:
+            scores[code] = found
+    return scores
+
+
+def _cell(value, column: str) -> str:
+    """Forme comparable d'une valeur : Sheets réécrit "3" en "3,0", "09:00" en "9:00", etc."""
+    text = " ".join(str("" if value is None else value).split())
+    if column == "Date":
+        m = re.match(r"^(\d{1,2})/(\d{1,2})/(\d{4})$", text)
+        if m:
+            return f"{int(m.group(1)):02d}/{int(m.group(2)):02d}/{m.group(3)}"
+    if column == "Heure":
+        m = re.match(r"^(\d{1,2})[:hH](\d{2})(:\d{2})?$", text)
+        if m:
+            return f"{int(m.group(1)):02d}:{m.group(2)}"
+    if re.match(r"^-?\d+([.,]\d+)?$", text):
+        return f"{float(text.replace(',', '.')):g}"
+    return text
+
+
+def match_differs(payload: dict, row) -> bool:
+    """True si upsertMatch changerait quelque chose à la ligne `row` de la feuille (None :
+    match absent)."""
+    if row is None:
+        return True
+    for column, field in COLONNES_TOUJOURS.items():
+        if _cell(payload.get(field), column) != _cell(row.get(column), column):
+            return True
+    for column, field in COLONNES_SI_REMPLIES.items():
+        value = _cell(payload.get(field), column)
+        if value and value != _cell(row.get(column), column):
+            return True
+    has_score = _cell(payload.get("eq1score"), "Eq1Score") or _cell(payload.get("eq2score"), "Eq2Score")
+    return bool(has_score) and str(row.get("Score Source", "")).strip() != "ffhb"
 
 
 def load_score_history(calendrier: pd.DataFrame) -> dict:
@@ -864,6 +945,11 @@ def build_match_payload(row, t, feuille=None, feuille_lue=True) -> dict:
         "winlose": winlose,
     }
 
+def webapp_configured() -> bool:
+    return bool(os.environ.get("SHEET_WEBAPP_URL", "").strip()
+                and os.environ.get("SHEET_WEBAPP_SECRET", "").strip())
+
+
 def post_match_to_sheet(payload: dict) -> bool:
     """Envoie un match au Web App Apps Script (upsert). No-op silencieux si
     SHEET_WEBAPP_URL / SHEET_WEBAPP_SECRET ne sont pas configurées (ex. en local)."""
@@ -887,19 +973,36 @@ def post_match_to_sheet(payload: dict) -> bool:
         print(f"    -> Sheet Matchs ERREUR réseau ({payload['code']}): {e}")
         return False
 
-def sync_matches_to_sheet(team_calendrier, t) -> int:
-    """Envoie chaque match de team_calendrier au Web App. Retourne le nombre de succès."""
+def sync_matches_to_sheet(team_calendrier, t, differentiel: bool = False) -> int:
+    """Envoie les matchs de team_calendrier au Web App. differentiel : seulement ceux absents
+    de la feuille ou différents. Retourne le nombre de succès."""
     if team_calendrier is None or team_calendrier.empty:
         return 0
     n_ok = 0
     for _, row in team_calendrier.iterrows():
         feuille = load_sheet_scores() if est_penalite(_s(row.get("score", ""))) else {}
         payload = build_match_payload(row, t, feuille=feuille, feuille_lue=feuille is not None)
-        if payload and post_match_to_sheet(payload):
+        if not payload:
+            continue
+        sheet = load_sheet() if differentiel else None
+        if sheet is not None and not match_differs(payload, sheet.get(payload["code"])):
+            STATS["inchanges"] += 1
+            continue
+        start = time.monotonic()
+        ok = post_match_to_sheet(payload)
+        STATS["temps_envois"] += time.monotonic() - start
+        if ok:
             n_ok += 1
+            STATS["envoyes"] += 1
+        if webapp_configured():
+            STATS["appels_envois"] += 1
+            if not ok:
+                STATS["echecs"].append(payload["code"])
     return n_ok
 
 _RUN_STARTED_AT = None
+_LAST_PROGRESS = 0.0
+PROGRESS_INTERVAL = 5  # secondes entre deux avancements à l'intérieur d'une même équipe
 
 def post_progress(team_index=0, team_total=0, team_label="", phase=None,
                    journee=None, journee_total=None, match=None, match_total=None,
@@ -914,6 +1017,12 @@ def post_progress(team_index=0, team_total=0, team_label="", phase=None,
     secret = os.environ.get("SHEET_WEBAPP_SECRET", "").strip()
     if not url or not secret or not _RUN_STARTED_AT:
         return
+    # Sans phase : début, changement d'équipe et fin, toujours envoyés.
+    global _LAST_PROGRESS
+    start = time.monotonic()
+    if phase is not None and start - _LAST_PROGRESS < PROGRESS_INTERVAL:
+        return
+    _LAST_PROGRESS = start
     payload = {
         "secret": secret,
         "action": "progress",
@@ -937,9 +1046,21 @@ def post_progress(team_index=0, team_total=0, team_label="", phase=None,
         urllib.request.urlopen(req, timeout=15)
     except Exception:
         pass
+    STATS["appels_progression"] += 1
+    STATS["temps_progression"] += time.monotonic() - start
+
+
+@contextlib.contextmanager
+def mesure_ffhb():
+    """Temps de lecture FFHB, hors envois de progression faits pendant la lecture."""
+    start, progress = time.monotonic(), STATS["temps_progression"]
+    try:
+        yield
+    finally:
+        STATS["temps_ffhb"] += time.monotonic() - start - (STATS["temps_progression"] - progress)
 
 def scrape_one_mapping_row(page, poule_cache: dict, salle_cache: dict, t: dict, on_journee=None, on_match=None,
-                           score_history: dict = None):
+                           score_history: dict = None, tout_envoyer: bool = False):
     """Scrape la poule d'une ligne de mapping (avec cache par poule) et retourne
     (lignes_calendrier_ou_None, ligne_classement_ou_None) pour cette équipe."""
     base_url = t["poule_url"]
@@ -947,10 +1068,11 @@ def scrape_one_mapping_row(page, poule_cache: dict, salle_cache: dict, t: dict, 
     print(f"\n=== {label} -> {t['equipe_ffhb_proposee']} ===\n{base_url}")
 
     if base_url not in poule_cache:
-        if page is None:
-            calendrier, classement, _ = ffhb_json.scrape_poule(base_url, on_journee=on_journee)
-        else:
-            calendrier, classement, _ = scrape_poule_journees(page, base_url, on_journee=on_journee)
+        with mesure_ffhb():
+            if page is None:
+                calendrier, classement, _ = ffhb_json.scrape_poule(base_url, on_journee=on_journee)
+            else:
+                calendrier, classement, _ = scrape_poule_journees(page, base_url, on_journee=on_journee)
         poule_cache[base_url] = (calendrier, classement)
     calendrier, classement = poule_cache[base_url]
 
@@ -966,16 +1088,17 @@ def scrape_one_mapping_row(page, poule_cache: dict, salle_cache: dict, t: dict, 
                 # M7/M9 : une ligne par tournoi AVANT enrich_salle, qui visite la page détail de
                 # chaque ligne (1 seule visite par tournoi au lieu d'une par match du plateau).
                 team_df = collapse_to_tournaments(team_df, t)
-            if page is None:
-                team_df = ffhb_json.enrich_salle(team_df, salle_cache, on_match=on_match)
-            else:
-                team_df = enrich_salle(page, team_df, salle_cache, on_match=on_match)
+            with mesure_ffhb():
+                if page is None:
+                    team_df = ffhb_json.enrich_salle(team_df, salle_cache, on_match=on_match)
+                else:
+                    team_df = enrich_salle(page, team_df, salle_cache, on_match=on_match)
             team_df = add_score_terrain(team_df, score_history or {})
             team_df.insert(0, "phase", t["phase"])
             team_df.insert(0, "categorie", t["categorie"])
             team_df.insert(0, "indice", t["indice"])
             team_df.insert(0, "section", t["section"])
-            n_synced = sync_matches_to_sheet(team_df, t)
+            n_synced = sync_matches_to_sheet(team_df, t, differentiel=not tout_envoyer)
             if n_synced:
                 print(f"  ✔ {n_synced} match(s) synchronisé(s) vers la sheet Matchs.")
             # Nettoyage domicile/extérieur (préfixe de poule FFHB + casse) APRÈS la synchro
@@ -1200,7 +1323,8 @@ def run_resync_sheet(mapping_dir: str, outdir: str, teams_filter: str):
         total_ok += n_ok
     print(f"Total : {total_ok} match(s) resynchronisé(s) vers la sheet Matchs.")
 
-def run_club_scrape_ci(mapping_dir: str, outdir: str, teams_filter: str, mode: str = "json"):
+def run_club_scrape_ci(mapping_dir: str, outdir: str, teams_filter: str, mode: str = "json",
+                       tout_envoyer: bool = False):
     """Scrape non interactif pour CI. Ne remplace que les équipes concernées dans les
     fichiers de sortie (les autres équipes gardent leurs données du run précédent) et
     écrit data/last_update.json avec le statut du run."""
@@ -1254,6 +1378,9 @@ def run_club_scrape_ci(mapping_dir: str, outdir: str, teams_filter: str, mode: s
     noms_introuvables = []
 
     global _RUN_STARTED_AT
+    reset_stats()
+    load_sheet.cache_clear()
+    load_sheet()  # une seule lecture, au début du passage
     _RUN_STARTED_AT = datetime.datetime.now(datetime.timezone.utc).isoformat()
     team_total = len(mapping)
     post_progress(0, team_total, "", done=False)
@@ -1277,7 +1404,8 @@ def run_club_scrape_ci(mapping_dir: str, outdir: str, teams_filter: str, mode: s
             post_progress(team_index, team_total, label)
             try:
                 cal, cls = scrape_one_mapping_row(page, poule_cache, salle_cache, t, on_journee=on_journee,
-                                                  on_match=on_match, score_history=score_history)
+                                                  on_match=on_match, score_history=score_history,
+                                                  tout_envoyer=tout_envoyer)
                 if cal is not None:
                     calendrier_rows.append(cal)
                 else:
@@ -1347,6 +1475,20 @@ def run_club_scrape_ci(mapping_dir: str, outdir: str, teams_filter: str, mode: s
         "noms_introuvables": noms_introuvables,
         "equipes_sans_nom": equipes_sans_nom,
         "liens_sans_poule": liens_sans_poule,
+        "envois": {
+            "envoi_complet": tout_envoyer,
+            "envoyes": STATS["envoyes"],
+            "inchanges": STATS["inchanges"],
+            "echecs": len(STATS["echecs"]),
+        },
+        "envois_en_echec": STATS["echecs"],
+        "temps_secondes": {
+            "lecture_ffhb": round(STATS["temps_ffhb"]),
+            "lecture_feuille": round(STATS["temps_feuille"]),
+            "envoi_matchs": round(STATS["temps_envois"]),
+            "envoi_progression": round(STATS["temps_progression"]),
+        },
+        "appels": {"matchs": STATS["appels_envois"], "progression": STATS["appels_progression"]},
     }
     for t in noms_introuvables:
         print(f"\n⚠ {t['id']} : « {t['nom_enregistre']} » absent de la poule. Équipes actuelles : "
@@ -1363,7 +1505,13 @@ def run_club_scrape_ci(mapping_dir: str, outdir: str, teams_filter: str, mode: s
         f"{len(refreshed_no_match_ids)} équipe(s) rafraîchie(s) sans match frais, "
         f"{len(matchs_a_verifier)} match(s) non confirmé(s) à vérifier."
     )
-    all_problems = erreurs + equipes_sans_match + refreshed_no_match_ids + matchs_a_verifier
+    print(
+        f"Matchs : {STATS['envoyes']} envoyé(s), {STATS['inchanges']} inchangé(s), {len(STATS['echecs'])} en échec.\n"
+        f"Temps : lecture FFHB {STATS['temps_ffhb']:.0f} s, lecture feuille {STATS['temps_feuille']:.0f} s, "
+        f"envoi des matchs {STATS['temps_envois']:.0f} s ({STATS['appels_envois']} appels), "
+        f"progression {STATS['temps_progression']:.0f} s ({STATS['appels_progression']} appels)."
+    )
+    all_problems = STATS["echecs"] + erreurs + equipes_sans_match + refreshed_no_match_ids + matchs_a_verifier
     post_progress(team_total, team_total, "", done=True, error=(", ".join(all_problems) if all_problems else None))
     # Ne fait PLUS échouer le run (pas de sys.exit(1)) : un exit non-zéro fait échouer tout le
     # job GitHub Actions, ce qui saute les étapes suivantes (sync-amicaux, instantané classement,
@@ -1390,6 +1538,8 @@ def main():
         p_scrape.add_argument("--outdir", default="data")
         p_scrape.add_argument("--teams", default="", help="IDs séparés par des virgules (vide = toutes)")
         p_scrape.add_argument("--mode", choices=MODES, default="json")
+        p_scrape.add_argument("--tout-envoyer", action="store_true",
+                              help="Renvoie tous les matchs à la sheet Matchs, même inchangés")
 
         p_resync = sub.add_parser("resync-sheet", help="Renvoie les matchs déjà scrapés vers la sheet Matchs (upsert, sans re-scraper FFHB) — pour corriger rétroactivement des lignes déjà écrites")
         p_resync.add_argument("--mapping-dir", default="scraper")
@@ -1404,7 +1554,7 @@ def main():
         if args.command == "sync-mapping":
             sync_mapping(args.mapping_dir, args.mode)
         elif args.command == "scrape":
-            run_club_scrape_ci(args.mapping_dir, args.outdir, args.teams, args.mode)
+            run_club_scrape_ci(args.mapping_dir, args.outdir, args.teams, args.mode, args.tout_envoyer)
         elif args.command == "resync-sheet":
             run_resync_sheet(args.mapping_dir, args.outdir, args.teams)
         elif args.command == "sync-amicaux":

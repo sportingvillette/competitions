@@ -332,6 +332,16 @@ un score joué ne dit alors pas qui a gagné. Pas de story pour ces matchs.
 Les pages de match contiennent des noms de joueurs et d'arbitres : ne jamais
 les enregistrer (dépôt public).
 
+### Envoi à la feuille Matchs
+
+Le scrape lit une fois la feuille publiée et n'envoie que les matchs absents ou
+différents (`match_differs`, mêmes règles d'écriture que `upsertMatch` : toute
+colonne ajoutée à `upsertMatch` doit l'être dans `COLONNES_*`). Feuille
+illisible, vide ou incomplète : tout est envoyé. `--tout-envoyer` (case
+`tout_envoyer` du workflow) et `resync-sheet` renvoient tout. La progression est
+limitée à un envoi toutes les 5 s. `last_update.json` donne `envois`,
+`envois_en_echec` (repris dans l'alerte GitHub), `temps_secondes` et `appels`.
+
 ### Fichiers
 
 - `scraper/scrape_ffhb.py` — briques de scraping réutilisables (Playwright +

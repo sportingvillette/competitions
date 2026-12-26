@@ -32,6 +32,11 @@ on:
         type: choice
         options: [json, navigateur]
         default: json
+      tout_envoyer:
+        description: "Renvoyer tous les matchs à la feuille, même inchangés"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -73,7 +78,8 @@ jobs:
             --mapping-dir scraper \
             --outdir data \
             --teams "${{ github.event.inputs.teams }}" \
-            --mode "${{ github.event.inputs.mode || 'json' }}"
+            --mode "${{ github.event.inputs.mode || 'json' }}" \
+            ${{ github.event.inputs.tout_envoyer == 'true' && '--tout-envoyer' || '' }}
 
       - name: Synchroniser les matchs amicaux saisis à la main dans la sheet Matchs
         # Un match amical (journée="Amical") n'est jamais scrapé depuis FFHB — sans cette
@@ -148,6 +154,8 @@ jobs:
                [f"{t['id']} : {t['nom_enregistre']} -> {' | '.join(t['equipes_de_la_poule'])}"
                 for t in status.get("noms_introuvables") or []]),
               ("Lien de poule mais aucun nom d'équipe", status.get("equipes_sans_nom") or []),
+              ("Matchs non enregistrés dans la feuille (renvoyés au prochain passage)",
+               status.get("envois_en_echec") or []),
           ]
           problems = [(title, items) for title, items in sections if items]
 
