@@ -1,5 +1,5 @@
 {
-  "derniere_maj": "2026-12-28T06:33:00.407678+00:00",
+  "derniere_maj": "2026-12-29T07:08:15.677230+00:00",
   "mode": "complet",
   "equipes_rafraichies": [
     "Entente_Villette_Genas_A_M13_P1",
@@ -71,19 +71,19 @@
   "liens_sans_poule": [],
   "envois": {
     "envoi_complet": false,
-    "envoyes": 2,
-    "inchanges": 508,
+    "envoyes": 4,
+    "inchanges": 506,
     "echecs": 0
   },
   "envois_en_echec": [],
   "temps_secondes": {
-    "lecture_ffhb": 168,
+    "lecture_ffhb": 138,
     "lecture_feuille": 1,
-    "envoi_matchs": 4,
-    "envoi_progression": 68
+    "envoi_matchs": 8,
+    "envoi_progression": 65
   },
   "appels": {
-    "matchs": 2,
-    "progression": 64
+    "matchs": 4,
+    "progression": 63
   }
 }
