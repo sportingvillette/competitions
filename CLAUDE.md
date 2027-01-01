@@ -51,7 +51,10 @@ fichier. Résumé :
 
 - Repo : `sportingvillette/competitions` (public)
 - GitHub Pages activé : Settings → Pages → branche `main` / `(root)`
-- URL publique : `https://sportingvillette.github.io/competitions/`
+- URL publique : `https://live.sportingvillette.com/competitions/`
+- Domaine perso depuis le 01/01/2027 : le fichier `CNAME` du dépôt
+  `sportingvillette.github.io` sert tout le compte sur `live.sportingvillette.com`
+  (les adresses `github.io` redirigent). Ne pas le supprimer.
 - **Important** : l'app fait des `fetch()` vers Google Sheets. Ces requêtes
   échouent si le fichier est ouvert en local (`file://...`) à cause de
   restrictions CORS/navigateur — il faut toujours tester via l'URL GitHub
@@ -654,7 +657,7 @@ Repo séparé : `sportingvillette/sportingvillette.github.io`
 courte sans dépendre du domaine `sportingvillette.com` délégué à
 SportsRégions — clone local resté au chemin/nom `form-score-club-2-` par
 commodité), même workflow de collaboration (branche/PR/"ON MERGE").
-Hébergé sur GitHub Pages : `https://sportingvillette.github.io/`.
+Hébergé sur GitHub Pages : `https://live.sportingvillette.com/`.
 Fichier unique `index.html`, même philosophie que `competitions`
 (pas de build, pas de dépendance externe).
 

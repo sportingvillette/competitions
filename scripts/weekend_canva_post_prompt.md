@@ -37,8 +37,8 @@ Exécute (Bash) :
 ```
 curl -s -o build_weekend_payload.py https://raw.githubusercontent.com/sportingvillette/competitions/main/scripts/build_weekend_payload.py
 python3 build_weekend_payload.py \
-  --calendrier https://sportingvillette.github.io/competitions/data/calendrier_club.csv \
-  --team-mapping https://sportingvillette.github.io/competitions/scraper/team_mapping.csv \
+  --calendrier https://live.sportingvillette.com/competitions/data/calendrier_club.csv \
+  --team-mapping https://live.sportingvillette.com/competitions/scraper/team_mapping.csv \
   --out weekend_payload.json
 cat weekend_payload.json
 ```
