@@ -1,5 +1,5 @@
 {
-  "derniere_maj": "2027-01-01T06:55:26.750732+00:00",
+  "derniere_maj": "2027-01-02T06:13:01.099539+00:00",
   "mode": "complet",
   "equipes_rafraichies": [
     "Entente_Villette_Genas_A_M13_P1",
@@ -65,25 +65,38 @@
   "erreurs": [],
   "equipes_sans_match": [],
   "equipes_rafraichies_sans_nouveau_match": [],
-  "matchs_a_verifier": [],
+  "matchs_a_verifier": [
+    "Entente Lyon Est Handball A M13 (journée 1, 9 janvier 2027 au 10 janvier 2027)",
+    "Entente Villette Genas A M13 (journée 1, 9 janvier 2027 au 10 janvier 2027)",
+    "Entente Villette Genas B M13 (journée 1, 9 janvier 2027 au 10 janvier 2027)",
+    "Entente Villette Genas C M13 (journée 1, 9 janvier 2027 au 10 janvier 2027)",
+    "Entente Est Lyonnais Rés. M15 (journée 1, 9 janvier 2027 au 10 janvier 2027)",
+    "Entente Villette Genas C M15 (journée 1, 9 janvier 2027 au 10 janvier 2027)",
+    "Entente Villette Genas E M15 (journée 1, 9 janvier 2027 au 10 janvier 2027)",
+    "Entente Villette Genas F M15 (journée 1, 9 janvier 2027 au 10 janvier 2027)",
+    "Entente Est Lyonnais M17 (journée 1, 9 janvier 2027 au 10 janvier 2027)",
+    "Entente Villette Genas C M18 (journée 1, 9 janvier 2027 au 10 janvier 2027)",
+    "Entente Villette Genas D M18 (journée 1, 9 janvier 2027 au 10 janvier 2027)",
+    "Entente Est Lyonnais B M18 (journée 1, 9 janvier 2027 au 10 janvier 2027)"
+  ],
   "noms_introuvables": [],
   "equipes_sans_nom": [],
   "liens_sans_poule": [],
   "envois": {
     "envoi_complet": false,
-    "envoyes": 7,
-    "inchanges": 503,
+    "envoyes": 1,
+    "inchanges": 509,
     "echecs": 0
   },
   "envois_en_echec": [],
   "temps_secondes": {
-    "lecture_ffhb": 129,
+    "lecture_ffhb": 147,
     "lecture_feuille": 1,
-    "envoi_matchs": 11,
-    "envoi_progression": 46
+    "envoi_matchs": 2,
+    "envoi_progression": 44
   },
   "appels": {
-    "matchs": 7,
-    "progression": 60
+    "matchs": 1,
+    "progression": 61
   }
 }
